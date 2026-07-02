@@ -193,8 +193,13 @@ def replay(db: Path, event: str, quiet: bool = False,
 
     view = LiveView(laps, stops)
     if team and tcars:
+        from f2strat.rivals import profile_season
         from f2strat.strategy import TeamAdvisor
-        advisor = TeamAdvisor(view, n_laps, tcars, prior_deg, pit_loss)
+        prof_by_name = profile_season(db)
+        car_prof = {c: prof_by_name.get(d, {}) for c, d in con.execute(
+            "SELECT car, driver FROM drivers WHERE session_id=?", (sid,))}
+        advisor = TeamAdvisor(view, n_laps, tcars, prior_deg, pit_loss,
+                              profiles=car_prof)
     gap_errs, sc_online = [], set()
     advice_log = {}          # lap -> (lo, hi) recommendation active that lap
     sc_alerts = []

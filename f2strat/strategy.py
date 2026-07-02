@@ -35,13 +35,62 @@ CLEAR_AIR = 2.5           # s — rejoin gap that counts as free air
 
 class TeamAdvisor:
     def __init__(self, view: LiveView, n_laps: int, team_cars: list[int],
-                 prior_deg: tuple[float, float], pit_loss: float):
+                 prior_deg: tuple[float, float], pit_loss: float,
+                 profiles: dict[int, dict] | None = None):
         self.view = view
         self.n_laps = n_laps
         self.team = team_cars
         self.prior = prior_deg
         self.pit_loss = pit_loss
+        # car -> season profile from f2strat.rivals (uc_win_pct, crew_delta,
+        # inlap/outlap, st_delta, start_avg ...); rival-specific weighting
+        self.prof = profiles or {}
         self._fired: set[tuple] = set()   # (car, type[, rival]) edge memory
+
+    # ---------------- rival-profile helpers ---------------- #
+
+    def _pit_phase(self, car: int) -> float | None:
+        """Personal pit-phase cost (in-lap + out-lap + crew), s. Lower = better."""
+        p = self.prof.get(car) or {}
+        if p.get("inlap") is None or p.get("outlap") is None:
+            return None
+        return p["inlap"] + p["outlap"] + (p.get("crew_delta") or 0.0)
+
+    def _pit_edge(self, me: int, rival: int) -> float:
+        """Positive = RIVAL executes the pit phase better than us (s, capped)."""
+        a, b = self._pit_phase(rival), self._pit_phase(me)
+        if a is None or b is None:
+            return 0.0
+        return max(-2.0, min(2.0, b - a))
+
+    def _uc_pct(self, car: int):
+        return (self.prof.get(car) or {}).get("uc_win_pct")
+
+    def _passability(self, me: int, rival: int) -> str:
+        """How hard is this rival to pass on track (speed-trap profile)."""
+        st_r = (self.prof.get(rival) or {}).get("st_delta")
+        st_m = (self.prof.get(me) or {}).get("st_delta")
+        if st_r is None or st_m is None:
+            return ""
+        d = st_r - st_m
+        if d >= 3:
+            return f" — DRS-proof (+{d:.0f} km/h on us through the traps)"
+        if d <= -3:
+            return f" — passable on track ({d:.0f} km/h down on the straights)"
+        return ""
+
+    def _trait(self, car: int) -> str:
+        p = self.prof.get(car) or {}
+        bits = []
+        if p.get("uc_win_pct") is not None and p.get("uc_att", 0) >= 3:
+            bits.append(f"UC {p['uc_win_pct']}%")
+        if p.get("crew_delta") is not None:
+            bits.append(f"crew {p['crew_delta']:+.1f}s")
+        if p.get("st_delta") is not None:
+            bits.append(f"traps {p['st_delta']:+.1f}")
+        if p.get("start_avg") is not None:
+            bits.append(f"starts {p['start_avg']:+.1f}")
+        return ", ".join(bits)
 
     # ---------------- model helpers ---------------- #
 
@@ -87,7 +136,8 @@ class TeamAdvisor:
         if ahead:
             d, c = min(ahead)
             parts.append(f"rejoin {d:.1f}s behind #{c}"
-                         + (" (clear air)" if d >= CLEAR_AIR else " (TRAFFIC)"))
+                         + (" (clear air)" if d >= CLEAR_AIR else " (TRAFFIC)")
+                         + self._passability(car, c))
         else:
             parts.append("rejoin in the lead")
         if behind:
@@ -122,10 +172,23 @@ class TeamAdvisor:
                     flags.append({"lap": N, "car": car, "type": type_,
                                   "msg": msg, "urgent": urgent})
 
-            # window lifecycle
+            # pre-race style briefing once gaps exist: who's around us and how
+            # they behave (starts / undercut record / crew / straightline)
+            if N == 2 and car in gaps:
+                order = sorted(gaps, key=gaps.get)
+                idx = order.index(car)
+                near = [c for c in order[max(0, idx - 2):idx + 3] if c != car]
+                lines = [f"#{c} {self._trait(c)}".strip() for c in near
+                         if self._trait(c)]
+                if lines:
+                    emit("BRIEFING", "around us: " + " | ".join(lines),
+                         once_key=())
+
+            # window lifecycle (F2 feature = ONE mandatory stop; the optimizer
+            # and this advisor only ever plan a single stop)
             if not stopped and N == EARLIEST_STOP_LAP:
                 w = f", free-track optimum laps {window[0]}–{window[1]}" if window else ""
-                emit("WINDOW_OPEN", f"mandatory-stop window OPEN{w}",
+                emit("WINDOW_OPEN", f"one-stop race: mandatory-stop window OPEN{w}",
                      once_key=())
             if not stopped and window and window[0] <= N + 1 <= window[1]:
                 emit("OPTIMUM", f"inside the free-track window "
@@ -153,16 +216,29 @@ class TeamAdvisor:
                 if rival == car or rival in self.team or self._stopped(rival):
                     continue
                 gap = g_r - g_me
-                if 0 < gap <= self._swing(my_age) + THREAT_MARGIN:
+                edge = self._pit_edge(car, rival)   # >0 = rival better in pit phase
+                if 0 < gap <= self._swing(my_age) + edge + THREAT_MARGIN:
+                    uc = self._uc_pct(rival)
+                    threat_hot = (uc or 0) >= 40 or edge > 0.5
+                    detail = []
+                    if uc is not None:
+                        detail.append(f"converts {uc}% of undercuts")
+                    if abs(edge) >= 0.3:
+                        detail.append(f"pit-phase {edge:+.1f}s vs us")
+                    d = f" ({'; '.join(detail)})" if detail else ""
                     emit("UNDERCUT_THREAT",
                          f"#{rival} is {gap:.1f}s behind and can undercut "
-                         f"(~{self._swing(my_age):.1f}s swing over {UNDERCUT_OVERLAP} laps) "
-                         f"— cover or box first; " + self._rejoin(car, gaps),
-                         urgent=True, once_key=(rival,))
-                elif 0 < -gap <= self._swing(self._age(rival)):
+                         f"(~{self._swing(my_age) + max(0, edge):.1f}s swing over "
+                         f"{UNDERCUT_OVERLAP} laps){d} — "
+                         f"{'cover or box FIRST' if threat_hot else 'monitor; cover if they box'}; "
+                         + self._rejoin(car, gaps),
+                         urgent=threat_hot, once_key=(rival,))
+                elif 0 < -gap <= self._swing(self._age(rival)) - edge:
+                    swing_eff = self._swing(self._age(rival)) - edge
                     emit("UNDERCUT_OPP",
                          f"undercut available on #{rival} {-gap:.1f}s ahead "
-                         f"(~{self._swing(self._age(rival)):.1f}s swing) — box now; "
+                         f"(~{swing_eff:.1f}s effective swing incl. our pit-phase "
+                         f"edge {-edge:+.1f}s){self._passability(car, rival)} — box now; "
                          + self._rejoin(car, gaps), once_key=(rival,))
 
             # direct rival pitted this lap

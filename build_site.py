@@ -34,9 +34,11 @@ def main() -> int:
             "SELECT event, round FROM sessions WHERE session_code='r2' AND year=? "
             "ORDER BY round", (year,))]
         con.close()
+        season_profiles = profile_season(db)   # rival intel, once per season
         for event, rnd in events:
             try:
-                payload = build_payload(db, event, prior, team=TEAM)
+                payload = build_payload(db, event, prior, team=TEAM,
+                                        profiles=season_profiles)
             except Exception as exc:  # noqa: BLE001
                 print(f"  !! {year} {event}: {exc!r} — skipped")
                 continue
