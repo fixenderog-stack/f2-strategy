@@ -31,7 +31,7 @@ EVENTS = {
         "lusail", "yas-marina",
     ],
     2026: [  # season in progress; extend as events happen (probe: see README)
-        "melbourne", "miami", "spielberg", "silverstone",
+        "melbourne", "miami", "monaco", "montreal", "spielberg", "silverstone",
     ],
 }
 

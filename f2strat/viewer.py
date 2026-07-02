@@ -112,6 +112,7 @@ def build_payload(db: Path, event: str, prior_db: Path | None,
     highlight = tcars + [c for c in top5 if c not in tcars]
     return {
         "event": event, "year": year, "nLaps": n_laps,
+        "leadCum": [round(x, 3) if x is not None else None for x in lead],
         "priorDeg": prior_deg, "pitLoss": pit_loss,
         "team": team, "teamCars": tcars,
         "drivers": {str(k): v for k, v in drivers.items()},
@@ -190,9 +191,9 @@ svg .dl{font-weight:600;font-size:11.5px}
 <div class="sub" id="subtitle"></div>
 <div class="controls panel">
   <button id="play">&#9654; Play</button>
-  <select id="speed"><option value="900">1&times;</option><option value="450" selected>2&times;</option>
-  <option value="220">4&times;</option><option value="80">10&times;</option></select>
-  <input type="range" id="lap" min="1" value="1">
+  <select id="speed"><option value="3">1&times;</option><option value="1.5" selected>2&times;</option>
+  <option value="0.7">4&times;</option><option value="0.28">10&times;</option></select>
+  <input type="range" id="lap" min="1" step="0.02" value="1">
   <span class="lapbig" id="lapLabel"></span>
   <span class="status green" id="status">GREEN</span>
 </div>
@@ -218,7 +219,9 @@ svg .dl{font-weight:600;font-size:11.5px}
 const D=__DATA__;
 const COLORS=["var(--s1)","var(--s2)","var(--s3)","var(--s4)","var(--s5)"];
 const RAWC=["#3987e5","#199e70","#c98500","#9085e9","#e66767"];
-let cur=1, playing=null, hl=[...D.defaultHighlight];
+// pos is a FLOAT race position in laps (1..nLaps): playback interpolates
+// between lap boundaries so the race re-runs continuously, not in lap steps.
+let pos=1, playing=false, lastTs=null, towerTs=0, hl=[...D.defaultHighlight];
 const $=id=>document.getElementById(id);
 $("title").textContent=`F2 ${cap(D.event)} ${D.year} — Feature race replay`;
 $("subtitle").textContent=`${D.nLaps} laps · prior deg ${D.priorDeg[0].toFixed(2)}/${D.priorDeg[1].toFixed(2)} s/lap · pit loss ${D.pitLoss.toFixed(1)}s · data: FIA timing PDFs`;
@@ -228,12 +231,39 @@ function sname(car){const d=D.drivers[car];if(!d)return "#"+car;
   const p=d.name.split(" ");return p[p.length-1]}
 function fmt(t){if(t==null)return "";const m=Math.floor(t/60),s=(t-60*m).toFixed(3);
   return m?`${m}:${s.padStart(6,"0")}`:s}
-function frame(){return D.frames[cur-1]}
+function clock(t){if(t==null)return "";const h=Math.floor(t/3600),m=Math.floor(t%3600/60),s=Math.floor(t%60);
+  return (h?h+":":"")+String(m).padStart(2,"0")+":"+String(s).padStart(2,"0")}
+const lapNo=()=>Math.min(D.nLaps,Math.max(1,Math.floor(pos)));
+const frame=()=>D.frames[lapNo()-1];
 function colorOf(car){const i=hl.indexOf(car);return i<0?null:i%COLORS.length}
+function interp(arr,p){          // linear interpolation across lap boundaries
+  const i=Math.floor(p)-1, f=p-Math.floor(p), a=arr[i];
+  if(a==null)return null;
+  const b=(f>0&&i+1<arr.length)?arr[i+1]:null;
+  return b==null?a:a+f*(b-a);
+}
+const gapAt=(car,p)=>D.gaps[car]?interp(D.gaps[car],p):null;
 
+function towerRows(){
+  // structure (who's classified, laps-down, PIT, stops) from the lap frame;
+  // ORDER and gap numbers from the interpolated live gaps -> fluid position swaps
+  const rows=frame().rows.map(r=>({...r}));
+  for(const r of rows){
+    if(!String(r.gap).includes("LAP")){
+      const g=gapAt(r.car,pos);
+      if(g!=null)r.g=g;
+    }
+  }
+  const withG=rows.filter(r=>r.g!=null).sort((a,b)=>a.g-b.g);
+  const rest=rows.filter(r=>r.g==null);
+  const out=[...withG,...rest];
+  out.forEach((r,i)=>{r.pos=i+1;
+    if(r.g!=null)r.gap=i===0?"LEADER":"+"+(r.g-out[0].g).toFixed(1);});
+  return out;
+}
 function drawTower(){
   const tb=$("tower").querySelector("tbody");tb.innerHTML="";
-  for(const r of frame().rows){
+  for(const r of towerRows()){
     const tr=document.createElement("tr");
     const ci=colorOf(r.car);
     if(ci!=null){tr.className="hl";tr.style.setProperty("--hlc",COLORS[ci]);}
@@ -244,10 +274,11 @@ function drawTower(){
       <td>${r.gap}</td><td>${fmt(r.last)}</td><td>${r.stops||""}</td>`;
     tr.onclick=()=>{const i=hl.indexOf(r.car);
       if(i>=0)hl.splice(i,1);else{if(hl.length>=5)hl.shift();hl.push(r.car);}
-      render()};
+      render(true)};
     tb.appendChild(tr);
   }
 }
+let lastPanelLap=0;
 function drawStatus(){
   const f=frame(),el=$("status");
   el.textContent=f.sc?"SC / SLOW":"GREEN";
@@ -255,7 +286,7 @@ function drawStatus(){
   let a="";
   if(f.advice)a+=`Pit-window advice (free-track): <b>laps ${f.advice[0]}–${f.advice[1]}</b>`;
   if(f.scAlert)a+=`${a?" &nbsp;·&nbsp; ":""}<span class="alert">&#9888; SC and cars yet to stop — cheap stop NOW</span>`;
-  if(cur<=6)a+=`${a?" &nbsp;·&nbsp; ":""}mandatory-stop window opens after 6 laps`;
+  if(lapNo()<=6)a+=`${a?" &nbsp;·&nbsp; ":""}mandatory-stop window opens after 6 laps`;
   $("advice").innerHTML=a||"&nbsp;";
 }
 function drawPitwall(){
@@ -263,7 +294,7 @@ function drawPitwall(){
   $("pitwall").style.display="block";
   $("pwTitle").textContent=`${D.team} pit wall — ${D.teamCars.map(c=>sname(c)+" #"+c).join(" · ")}`;
   const items=[];
-  for(let i=cur-1;i>=0;i--)
+  for(let i=lapNo()-1;i>=0;i--)
     for(const f of (D.frames[i].flags||[]))
       items.push({lap:i+1,...f});
   $("pwLog").innerHTML=items.length?items.map(f=>
@@ -273,18 +304,22 @@ function drawPitwall(){
     :`<div class="pwitem">no calls yet — window opens after 6 laps</div>`;
 }
 const M={l:46,r:86,t:12,b:26};
+function ymaxNow(){
+  let m=10;
+  const upto=Math.ceil(pos);
+  for(const c in D.gaps)for(let i=0;i<upto;i++){
+    const g=D.gaps[c][i];if(g!=null&&g<9000)m=Math.max(m,g);}
+  return Math.min(m,150)*1.04;
+}
 function drawChart(){
   const svg=$("chart"),W=svg.clientWidth,H=+svg.getAttribute("height");
   const iw=W-M.l-M.r, ih=H-M.t-M.b;
-  let ymax=10;
-  for(const c in D.gaps)for(let i=0;i<cur;i++){
-    const g=D.gaps[c][i];if(g!=null&&g<9000)ymax=Math.max(ymax,g);}
-  ymax=Math.min(ymax,150)*1.04;
+  const ymax=ymaxNow();
   const X=l=>M.l+iw*(l-1)/Math.max(1,D.nLaps-1);
   const Y=g=>M.t+ih*Math.min(g,ymax)/ymax;
   let s="";
-  for(const f of D.frames)if(f.sc&&f.lap<=cur)
-    s+=`<rect x="${X(Math.max(1,f.lap-.5))}" y="${M.t}" width="${X(f.lap+.5)-X(Math.max(1,f.lap-.5))}" height="${ih}" fill="#fab219" opacity="0.07"/>`;
+  for(const f of D.frames)if(f.sc&&f.lap<=pos)
+    s+=`<rect x="${X(Math.max(1,f.lap-.5))}" y="${M.t}" width="${X(Math.min(pos,f.lap+.5))-X(Math.max(1,f.lap-.5))}" height="${ih}" fill="#fab219" opacity="0.07"/>`;
   for(let g=0;g<=ymax;g+=ymax>60?20:10)
     s+=`<line x1="${M.l}" y1="${Y(g)}" x2="${M.l+iw}" y2="${Y(g)}" stroke="var(--grid)"/>`+
        `<text x="${M.l-6}" y="${Y(g)+4}" text-anchor="end">${g}</text>`;
@@ -293,12 +328,18 @@ function drawChart(){
   s+=`<line x1="${M.l}" y1="${M.t}" x2="${M.l}" y2="${M.t+ih}" stroke="var(--axis)"/>`;
   const others=[],hls=[],labels=[];
   for(const c in D.gaps)(colorOf(+c)==null?others:hls).push(c);
+  const nFull=lapNo();
   for(const grp of [others,hls])for(const c of grp){
     const ci=colorOf(+c);
     let d="",last=null;
-    for(let i=0;i<cur;i++){const g=D.gaps[c][i];
+    for(let i=0;i<nFull;i++){const g=D.gaps[c][i];
       if(g==null||g>ymax*1.6){d+="M";continue}
       d+=(d.endsWith("M")||!d?`M${X(i+1)},${Y(g)}`:`L${X(i+1)},${Y(g)}`);last=[i+1,g];}
+    // partial segment to the current fractional position
+    if(pos>nFull&&last&&last[0]===nFull){
+      const gi=gapAt(+c,pos);
+      if(gi!=null&&gi<=ymax*1.6){d+=`L${X(pos)},${Y(gi)}`;last=[pos,gi];}
+    }
     d=d.replace(/M+$/,"");if(!d)continue;
     s+=`<path d="${d}" fill="none" stroke="${ci==null?"var(--axis)":RAWC[ci]}"
         stroke-width="${ci==null?1.2:2}" opacity="${ci==null?.55:1}"/>`;
@@ -310,29 +351,44 @@ function drawChart(){
     if(labels[i].y-labels[i-1].y<13)labels[i].y=labels[i-1].y+13;
   for(const L of labels)
     s+=`<text class="dl" x="${L.x}" y="${L.y}" fill="${RAWC[L.ci]}">${L.name.slice(0,11)}</text>`;
-  s+=`<line x1="${X(cur)}" y1="${M.t}" x2="${X(cur)}" y2="${M.t+ih}" stroke="var(--ink2)" opacity=".35" stroke-dasharray="3 4"/>`;
+  s+=`<line x1="${X(pos)}" y1="${M.t}" x2="${X(pos)}" y2="${M.t+ih}" stroke="var(--ink2)" opacity=".35" stroke-dasharray="3 4"/>`;
   svg.innerHTML=s;
 }
-function render(){$("lap").value=cur;
-  $("lapLabel").textContent=`LAP ${cur} / ${D.nLaps}`;
-  drawTower();drawStatus();drawChart();drawPitwall();}
-$("lap").oninput=e=>{cur=+e.target.value;render()};
+function render(force){
+  $("lap").value=pos;
+  const rc=interp(D.leadCum,pos);
+  $("lapLabel").textContent=`LAP ${lapNo()} / ${D.nLaps}${rc!=null?" · "+clock(rc):""}`;
+  drawChart();
+  const now=performance.now();
+  if(force||now-towerTs>120){          // tower/panels at ~8Hz, chart at full fps
+    towerTs=now;
+    drawTower();drawStatus();drawPitwall();
+  }
+}
+function stopPlay(){playing=false;lastTs=null;$("play").innerHTML="&#9654; Play";}
+function tick(ts){
+  if(!playing)return;
+  if(lastTs==null)lastTs=ts;
+  const dt=(ts-lastTs)/1000;lastTs=ts;
+  pos=Math.min(D.nLaps,pos+dt/(+$("speed").value));
+  render();
+  if(pos>=D.nLaps){render(true);stopPlay();return}
+  requestAnimationFrame(tick);
+}
+$("lap").oninput=e=>{pos=+e.target.value;render(true)};
 $("play").onclick=()=>{
-  if(playing){clearInterval(playing);playing=null;$("play").innerHTML="&#9654; Play";return}
-  if(cur>=D.nLaps)cur=1;
-  $("play").innerHTML="&#10074;&#10074; Pause";
-  playing=setInterval(()=>{if(cur>=D.nLaps){clearInterval(playing);playing=null;
-    $("play").innerHTML="&#9654; Play";return}cur++;render()},+$("speed").value);
+  if(playing){stopPlay();return}
+  if(pos>=D.nLaps)pos=1;
+  playing=true;$("play").innerHTML="&#10074;&#10074; Pause";
+  requestAnimationFrame(tick);
 };
-$("speed").onchange=()=>{if(playing){clearInterval(playing);playing=null;$("play").click()}};
 // hover tooltip on the chart
 $("chart").addEventListener("mousemove",e=>{
   const svg=$("chart"),r=svg.getBoundingClientRect();
   const iw=r.width-M.l-M.r;
   const lap=Math.round(1+(e.clientX-r.left-M.l)/iw*(D.nLaps-1));
-  if(lap<1||lap>cur){$("tip").style.display="none";return}
-  const ymax=(()=>{let m=10;for(const c in D.gaps)for(let i=0;i<cur;i++){
-    const g=D.gaps[c][i];if(g!=null&&g<9000)m=Math.max(m,g)}return Math.min(m,150)*1.04})();
+  if(lap<1||lap>pos+0.5){$("tip").style.display="none";return}
+  const ymax=ymaxNow();
   const ih=+svg.getAttribute("height")-M.t-M.b;
   const gy=(e.clientY-r.top-M.t)/ih*ymax;
   let best=null;
@@ -344,8 +400,8 @@ $("chart").addEventListener("mousemove",e=>{
   t.innerHTML=`<b>${sname(+best[0])}</b> · lap ${lap}<br>gap to leader ${best[1].toFixed(1)}s`;
 });
 $("chart").addEventListener("mouseleave",()=>$("tip").style.display="none");
-addEventListener("resize",drawChart);
-render();
+addEventListener("resize",()=>render(true));
+render(true);
 </script></body></html>
 """
 
