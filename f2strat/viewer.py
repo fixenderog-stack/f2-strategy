@@ -36,6 +36,14 @@ def build_payload(db: Path, event: str, prior_db: Path | None,
     n_laps = max(max(cl) for cl in laps.values())
     sc = slow_laps(laps)
     prior_deg, pit_loss = _track_priors(event, prior_db)
+    tyres = None
+    cpath = Path("data/compounds.json")
+    if cpath.exists():
+        try:
+            tyres = json.loads(cpath.read_text(encoding="utf-8")).get(
+                f"{year}-{event}")
+        except ValueError:
+            pass
 
     # cumulative times -> gap-to-leader series (leader = min cum at that lap count)
     cum: dict[int, list] = {}
@@ -123,6 +131,8 @@ def build_payload(db: Path, event: str, prior_db: Path | None,
     highlight = tcars + [c for c in top5 if c not in tcars]
     return {
         "event": event, "year": year, "nLaps": n_laps,
+        "tyres": ({"prime": tyres["prime"], "option": tyres["option"]}
+                  if tyres else None),
         "leadCum": [round(x, 3) if x is not None else None for x in lead],
         "priorDeg": prior_deg, "pitLoss": pit_loss,
         "team": team, "teamCars": tcars,
@@ -235,7 +245,7 @@ const RAWC=["#3987e5","#199e70","#c98500","#9085e9","#e66767"];
 let pos=1, playing=false, lastTs=null, towerTs=0, hl=[...D.defaultHighlight];
 const $=id=>document.getElementById(id);
 $("title").textContent=`F2 ${cap(D.event)} ${D.year} — Feature race replay`;
-$("subtitle").textContent=`${D.nLaps} laps · prior deg ${D.priorDeg[0].toFixed(2)}/${D.priorDeg[1].toFixed(2)} s/lap · pit loss ${D.pitLoss.toFixed(1)}s · data: FIA timing PDFs`;
+$("subtitle").textContent=`${D.nLaps} laps${D.tyres?` · Pirelli ${D.tyres.prime}/${D.tyres.option}`:""} · prior deg ${D.priorDeg[0].toFixed(2)}/${D.priorDeg[1].toFixed(2)} s/lap · pit loss ${D.pitLoss.toFixed(1)}s · data: FIA timing PDFs`;
 $("lap").max=D.nLaps;
 function cap(s){return s.replace(/(^|-)\w/g,m=>m.toUpperCase()).replace(/-/g," ")}
 function sname(car){const d=D.drivers[car];if(!d)return "#"+car;
