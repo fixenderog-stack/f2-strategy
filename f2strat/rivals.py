@@ -26,7 +26,7 @@ import statistics
 from collections import defaultdict
 from pathlib import Path
 
-from f2strat.models.fit import fit_race, load_session, slow_laps
+from f2strat.models.fit import FUEL_PRIOR, fit_race, load_session, slow_laps
 
 UNDERCUT_RANGE_S = 3.0
 TEAM_PATTERN = "ampos"   # Campos Racing (matching drivers.team)
@@ -153,13 +153,18 @@ def profile_season(db: Path) -> dict:
                         d[key] = round(statistics.median(mine[i])
                                        - field_sec_med[i], 3)
                 # sector deg: slope of each sector time vs tyre age, per stint,
-                # driver median across stints
+                # driver median across stints. The fuel-burn benefit (~FUEL_PRIOR
+                # s/lap over the whole lap) is removed first, distributed across
+                # sectors by their share of lap time — otherwise every sector's
+                # deg is understated by its fuel share.
                 slopes: dict[int, list[float]] = defaultdict(list)
                 bounds = [0] + (stops.get(car) or [])
                 for s_i, start in enumerate(bounds):
                     end = bounds[s_i + 1] if s_i + 1 < len(bounds) else 10 ** 9
                     for sec_i in range(3):
-                        pts = [(lap - start, sectors[car][lap][sec_i])
+                        fuel_i = FUEL_PRIOR * (field_sec_med[sec_i] / field_med)
+                        pts = [(lap - start,
+                                sectors[car][lap][sec_i] - fuel_i * lap)
                                for lap in clean_lapset.get(car, ())
                                if start < lap <= end and lap in sectors[car]
                                and sectors[car][lap][sec_i] is not None]
