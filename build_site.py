@@ -5,6 +5,7 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
+from f2strat.rivals import profile_season, render_rivals_html
 from f2strat.viewer import build_payload, render_html
 
 TEAM = "campos"
@@ -47,6 +48,25 @@ def main() -> int:
             cards[year].append((event, name, payload["nLaps"], n_flags))
             print(f"[site] {name} ({payload['nLaps']} laps, {n_flags} pit-wall calls)")
 
+    # competitor-analysis dashboards
+    rival_cards = []
+    for db, _, year in SEASONS:
+        if not db.exists():
+            continue
+        profiles = profile_season(db)
+        if not profiles:
+            continue
+        name = f"rivals-{year}.html"
+        html = render_rivals_html(profiles, year).replace(
+            "</title>", "</title>\n" + NOINDEX).replace(
+            "</body>", DISCLAIMER + "</body>")
+        (SITE / name).write_text(html, encoding="utf-8")
+        rival_cards.append(
+            f'<a class="card" href="{name}"><div class="ev">{year} grid analysis</div>'
+            f'<div class="meta">{len(profiles)} drivers · pace / deg / stop habits / '
+            f'undercut record / crew speed</div></a>')
+        print(f"[site] {name} ({len(profiles)} drivers)")
+
     def card(ev, name, laps, flags):
         title = ev.replace("-", " ").title()
         return (f'<a class="card" href="{name}">'
@@ -55,9 +75,12 @@ def main() -> int:
                 f'{flags} pit-wall calls</div></a>')
 
     sections = ""
+    if rival_cards:
+        sections += ("<h2>Competitor analysis</h2><div class='grid'>"
+                     + "".join(reversed(rival_cards)) + "</div>")
     for year in (2026, 2025):
         if cards[year]:
-            sections += f"<h2>{year}</h2><div class='grid'>" + "".join(
+            sections += f"<h2>{year} race replays</h2><div class='grid'>" + "".join(
                 card(*c) for c in cards[year]) + "</div>"
 
     (SITE / "index.html").write_text(f"""<!DOCTYPE html>

@@ -35,6 +35,8 @@ def main() -> int:
         from f2strat.sim.replay import main as run
     elif cmd == "viewer":
         from f2strat.viewer import main as run
+    elif cmd == "rivals":
+        from f2strat.rivals import main as run
     else:
         print(f"unknown command: {cmd}")
         return 2

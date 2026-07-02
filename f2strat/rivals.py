@@ -1,0 +1,357 @@
+"""Competitor analysis: profile every rival on the grid from the lap DB.
+
+Per driver, aggregated over a season's feature races (medians across races,
+clean green laps only — SC/red/in/out/lap-1 excluded):
+
+  pace_delta   s/lap vs the field's clean median (negative = faster than field)
+  deg          s/lap tyre-deg slope (from the per-stint joint fits)
+  consistency  median abs deviation of clean laps around own median (s)
+  stop_lap     median first GREEN-flag stop lap (window opens lap 6):
+               ~6-8 = window rusher, higher = runs long
+  sc_stop_pct  share of first stops taken under/adjacent to SC (opportunism)
+  uc_att       undercut attempts: green first-stops with an unstopped rival
+               <3s ahead;  uc_win = share where they emerged ahead
+  crew_delta   team pit-lane transit median vs event median (s, negative = fast crew)
+  inlap/outlap own in-lap / out-lap excess vs own clean pace (s) — undercut craft
+
+CLI prints the table; `render_rivals_html` builds the shareable dashboard page
+(pace-vs-deg strategic map + sortable table, Campos highlighted).
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import statistics
+from collections import defaultdict
+from pathlib import Path
+
+from f2strat.models.fit import fit_race, load_session, slow_laps
+
+UNDERCUT_RANGE_S = 3.0
+TEAM_PATTERN = "ampos"   # Campos Racing (matching drivers.team)
+
+
+def _clean_laps(car_laps: dict, sc: set, out_laps: set) -> list[float]:
+    return [r["t"] for lap, r in car_laps.items()
+            if not r["pit"] and lap != 1 and lap not in sc and lap not in out_laps]
+
+
+def profile_season(db: Path) -> dict:
+    con = sqlite3.connect(db)
+    events = [e for (e,) in con.execute(
+        "SELECT event FROM sessions WHERE session_code='r2' ORDER BY round")]
+    acc: dict[str, dict] = defaultdict(lambda: defaultdict(list))
+    meta: dict[str, dict] = {}
+
+    for event in events:
+        try:
+            sid, laps, stops = load_session(con, event, "r2")
+        except KeyError:
+            continue
+        sc = slow_laps(laps)
+        n_laps = max(max(cl) for cl in laps.values())
+        drivers = {car: (drv, team) for car, drv, team in con.execute(
+            "SELECT car, driver, team FROM drivers WHERE session_id=?", (sid,))}
+
+        # cumulative times for undercut outcome checks
+        def cum(car, upto):
+            cl = [r["t"] for lap, r in laps.get(car, {}).items() if lap <= upto]
+            return (sum(cl), len(cl))
+
+        # field clean median
+        all_clean = []
+        per_car_clean: dict[int, list[float]] = {}
+        for car, cl in laps.items():
+            outs = {s + 1 for s in stops.get(car, [])}
+            v = _clean_laps(cl, sc, outs)
+            per_car_clean[car] = v
+            all_clean += v
+        if len(all_clean) < 50:
+            continue
+        field_med = statistics.median(all_clean)
+
+        # per-stint deg fits for this race
+        fit = fit_race(laps, stops, sc)
+        deg_by_car: dict[int, list[float]] = defaultdict(list)
+        if fit.get("ok"):
+            for s in fit["stints"]:
+                if abs(s["deg_s_per_lap"]) < 1.0:
+                    deg_by_car[s["car"]].append(s["deg_s_per_lap"])
+
+        # team transit medians (crew speed), normalized per event
+        durs = defaultdict(list)
+        for car, dur in con.execute(
+                "SELECT car, duration_s FROM pitstops WHERE session_id=? "
+                "AND duration_s IS NOT NULL", (sid,)):
+            if car in drivers:
+                durs[drivers[car][1]].append(dur)
+        ev_durs = [d for v in durs.values() for d in v]
+        ev_med = statistics.median(ev_durs) if ev_durs else None
+
+        for car, cl in laps.items():
+            if car not in drivers:
+                continue
+            drv, team = drivers[car]
+            meta[drv] = {"team": team}
+            clean = per_car_clean[car]
+            if len(clean) < 5:
+                continue
+            own_med = statistics.median(clean)
+            acc[drv]["pace"].append(own_med - field_med)
+            acc[drv]["mad"].append(statistics.median(
+                abs(t - own_med) for t in clean))
+            acc[drv]["races"].append(event)
+            for d in deg_by_car.get(car, []):
+                acc[drv]["deg"].append(d)
+            if ev_med is not None and durs.get(team):
+                acc[drv]["crew"].append(statistics.median(durs[team]) - ev_med)
+
+            first = (stops.get(car) or [None])[0]
+            if not first or first >= n_laps:
+                continue
+            green = first not in sc and first + 1 not in sc
+            acc[drv]["sc_stop"].append(0 if green else 1)
+            if green:
+                acc[drv]["stop_lap"].append(first)
+                t_in = cl.get(first, {}).get("t")
+                t_out = cl.get(first + 1, {}).get("t")
+                if t_in is not None:
+                    acc[drv]["inlap"].append(t_in - own_med)
+                if t_out is not None:
+                    acc[drv]["outlap"].append(t_out - own_med)
+                # undercut attempt? rival <3s ahead, unstopped, both on lead lap
+                tb, nb = cum(car, first - 1)
+                if nb == first - 1:
+                    for rival, rstops in laps.items():
+                        if rival == car:
+                            continue
+                        r_first = (stops.get(rival) or [None])[0]
+                        if r_first is not None and r_first < first:
+                            continue  # rival already stopped
+                        ta, na = cum(rival, first - 1)
+                        if na != first - 1 or not (0 < tb - ta <= UNDERCUT_RANGE_S):
+                            continue
+                        acc[drv]["uc_att"].append(rival)
+                        if r_first:
+                            chk = min(r_first + 2, n_laps)
+                            ts_, ns_ = cum(car, chk)
+                            tr_, nr_ = cum(rival, chk)
+                            if ns_ == chk and nr_ == chk:
+                                acc[drv]["uc_win"].append(1 if ts_ < tr_ else 0)
+    con.close()
+
+    profiles = {}
+    for drv, a in acc.items():
+        if not a["pace"]:
+            continue
+        p = {
+            "team": meta[drv]["team"],
+            "races": len(a["races"]),
+            "pace_delta": round(statistics.median(a["pace"]), 3),
+            "consistency": round(statistics.median(a["mad"]), 3) if a["mad"] else None,
+            "deg": round(statistics.median(a["deg"]), 3) if a["deg"] else None,
+            "stop_lap": statistics.median(a["stop_lap"]) if a["stop_lap"] else None,
+            "sc_stop_pct": round(100 * statistics.mean(a["sc_stop"])) if a["sc_stop"] else None,
+            "uc_att": len(a["uc_att"]),
+            "uc_win_pct": round(100 * statistics.mean(a["uc_win"])) if a["uc_win"] else None,
+            "crew_delta": round(statistics.median(a["crew"]), 2) if a["crew"] else None,
+            "inlap": round(statistics.median(a["inlap"]), 2) if a["inlap"] else None,
+            "outlap": round(statistics.median(a["outlap"]), 2) if a["outlap"] else None,
+            "campos": TEAM_PATTERN.lower() in meta[drv]["team"].lower(),
+        }
+        profiles[drv] = p
+    return profiles
+
+
+# --------------------------------------------------------------------------- #
+# dashboard page
+# --------------------------------------------------------------------------- #
+
+def render_rivals_html(profiles: dict, year: int) -> str:
+    data = json.dumps(profiles, separators=(",", ":"))
+    return RIVALS_TEMPLATE.replace("__DATA__", data).replace("__YEAR__", str(year))
+
+
+RIVALS_TEMPLATE = r"""<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>F2 __YEAR__ rivals — Campos competitor analysis</title>
+<style>
+:root{--page:#0d0d0d;--surface:#1a1a19;--ink:#fff;--ink2:#c3c2b7;--muted:#898781;
+--grid:#2c2c2a;--axis:#383835;--s1:#3987e5;--warn:#fab219;--ring:rgba(255,255,255,.1)}
+*{box-sizing:border-box;margin:0}
+body{background:var(--page);color:var(--ink);font:14px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;padding:20px;max-width:1280px;margin:0 auto}
+h1{font-size:18px;margin-bottom:2px} .sub{color:var(--muted);font-size:12px;margin-bottom:14px}
+a{color:var(--s1)}
+.panel{background:var(--surface);border:1px solid var(--ring);border-radius:10px;padding:14px;margin-bottom:14px}
+h2{font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.08em;margin-bottom:8px}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;font-size:12.5px}
+th{color:var(--muted);font-size:10.5px;text-transform:uppercase;letter-spacing:.05em;text-align:right;
+  padding:4px 7px;border-bottom:1px solid var(--axis);cursor:pointer;white-space:nowrap}
+th:first-child,th:nth-child(2){text-align:left}
+th:hover{color:var(--ink)}
+td{padding:3.5px 7px;border-bottom:1px solid var(--grid);text-align:right;white-space:nowrap}
+td:first-child,td:nth-child(2){text-align:left}
+tr.campos td{background:rgba(57,135,229,.08)}
+tr.campos td:first-child{border-left:3px solid var(--s1)}
+.good{color:#0ca30c}.bad{color:#e66767}
+svg text{font:11px system-ui,-apple-system,"Segoe UI",sans-serif;fill:var(--muted)}
+svg .dl{font-weight:600;font-size:11px}
+#tip{position:fixed;pointer-events:none;background:#242423;border:1px solid var(--ring);border-radius:7px;
+  padding:6px 9px;font-size:12px;display:none;z-index:9;color:var(--ink2)}
+#tip b{color:var(--ink)}
+.note{color:var(--muted);font-size:11.5px;margin-top:8px;line-height:1.55}
+</style></head><body>
+<h1>F2 __YEAR__ — Campos competitor analysis</h1>
+<div class="sub">Feature races · clean green laps only · medians across events ·
+<a href="index.html">back to replays</a></div>
+
+<div class="panel">
+<h2>Strategic map — race pace vs tyre degradation</h2>
+<svg id="map" width="100%" height="460" role="img" aria-label="Pace vs degradation scatter"></svg>
+<div class="note">Left = faster underlying race pace; down = gentler on tyres.
+Bottom-left corner is where championships come from. <span style="color:var(--s1)">●</span> Campos ·
+<span style="color:#898781">●</span> rivals — hover any dot.</div>
+</div>
+
+<div class="panel">
+<h2>Grid profile — click a column header to sort</h2>
+<table id="grid"><thead><tr>
+<th data-k="__name">Driver</th><th data-k="team">Team</th><th data-k="races">R</th>
+<th data-k="pace_delta" title="median clean pace vs field, s/lap">Pace &Delta;</th>
+<th data-k="deg" title="tyre deg slope, s/lap">Deg</th>
+<th data-k="consistency" title="median abs deviation of clean laps, s">Consist</th>
+<th data-k="stop_lap" title="median first green-flag stop lap">Stop lap</th>
+<th data-k="sc_stop_pct" title="share of first stops taken under SC">SC stop %</th>
+<th data-k="uc_att" title="undercut situations entered (rival <3s ahead at their stop)">UC att</th>
+<th data-k="uc_win_pct" title="share of undercut situations where they emerged ahead">UC win %</th>
+<th data-k="crew_delta" title="team pit transit vs event median, s">Crew &Delta;</th>
+<th data-k="inlap" title="in-lap cost vs own pace, s (incl. pit-entry transit)">In-lap</th>
+<th data-k="outlap" title="out-lap cost vs own pace, s (incl. pit-exit transit)">Out-lap</th>
+</tr></thead><tbody></tbody></table>
+<div class="note"><b>Reading it:</b> Pace &Delta; &lt; 0 = faster than the field.
+Stop lap ~6-8 = rushes the window open (undercut-aggressive), 15+ = runs long.
+UC win % on few attempts is noisy. In/out-lap costs include each track's pit transit,
+so they are each driver's personal pit-loss contribution — lower = better undercut execution.
+Campos rows highlighted.</div>
+</div>
+<div id="tip"></div>
+<script>
+const P=__DATA__;
+const rows=Object.entries(P).map(([n,p])=>({__name:n,...p}));
+const $=id=>document.getElementById(id);
+function sname(n){const p=n.split(" ");return p[p.length-1]}
+// ---------------- scatter ----------------
+const M={l:56,r:24,t:14,b:40};
+function drawMap(){
+  const svg=$("map"),W=svg.clientWidth,H=+svg.getAttribute("height");
+  const iw=W-M.l-M.r,ih=H-M.t-M.b;
+  const pts=rows.filter(r=>r.deg!=null&&r.races>=3);
+  const xs=pts.map(r=>r.pace_delta),ys=pts.map(r=>r.deg);
+  const x0=Math.min(...xs)-.08,x1=Math.max(...xs)+.08;
+  const y0=Math.min(...ys)-.02,y1=Math.max(...ys)+.02;
+  const X=v=>M.l+iw*(v-x0)/(x1-x0), Y=v=>M.t+ih*(v-y0)/(y1-y0);
+  let s="";
+  for(let gx=Math.ceil(x0*4)/4;gx<=x1;gx+=.25)
+    s+=`<line x1="${X(gx)}" y1="${M.t}" x2="${X(gx)}" y2="${M.t+ih}" stroke="var(--grid)"/>`+
+       `<text x="${X(gx)}" y="${H-22}" text-anchor="middle">${gx>0?"+":""}${gx.toFixed(2)}</text>`;
+  for(let gy=Math.ceil(y0*20)/20;gy<=y1;gy+=.05)
+    s+=`<line x1="${M.l}" y1="${Y(gy)}" x2="${M.l+iw}" y2="${Y(gy)}" stroke="var(--grid)"/>`+
+       `<text x="${M.l-8}" y="${Y(gy)+4}" text-anchor="end">${gy.toFixed(2)}</text>`;
+  if(x0<0&&x1>0)s+=`<line x1="${X(0)}" y1="${M.t}" x2="${X(0)}" y2="${M.t+ih}" stroke="var(--axis)" stroke-width="1.5"/>`;
+  s+=`<text x="${M.l+iw/2}" y="${H-5}" text-anchor="middle">race pace vs field (s/lap) — faster &#8592;</text>`;
+  s+=`<text transform="rotate(-90 14 ${M.t+ih/2})" x="14" y="${M.t+ih/2}" text-anchor="middle">tyre deg (s/lap) — gentler &#8595;</text>`;
+  const labeled=new Set(pts.filter(r=>r.campos).map(r=>r.__name)
+    .concat(pts.slice().sort((a,b)=>a.pace_delta-b.pace_delta).slice(0,5).map(r=>r.__name)));
+  const labels=[];
+  for(const r of pts){
+    const c=r.campos?"#3987e5":"#898781";
+    s+=`<circle class="pt" data-n="${r.__name}" cx="${X(r.pace_delta)}" cy="${Y(r.deg)}"
+        r="${r.campos?7:5}" fill="${c}" stroke="var(--surface)" stroke-width="2"/>`;
+    if(labeled.has(r.__name))labels.push({x:X(r.pace_delta)+9,y:Y(r.deg)+4,
+      c:r.campos?"#3987e5":"#c3c2b7",t:sname(r.__name)});
+  }
+  labels.sort((a,b)=>a.y-b.y);
+  for(let i=1;i<labels.length;i++)
+    if(labels[i].y-labels[i-1].y<12&&Math.abs(labels[i].x-labels[i-1].x)<70)
+      labels[i].y=labels[i-1].y+12;
+  for(const L of labels)
+    s+=`<text class="dl" x="${L.x}" y="${L.y}" fill="${L.c}">${L.t}</text>`;
+  svg.innerHTML=s;
+}
+$("map").addEventListener("mousemove",e=>{
+  const el=e.target.closest(".pt");
+  const t=$("tip");
+  if(!el){t.style.display="none";return}
+  const r=rows.find(x=>x.__name===el.dataset.n);
+  t.style.display="block";t.style.left=(e.clientX+14)+"px";t.style.top=(e.clientY-10)+"px";
+  t.innerHTML=`<b>${r.__name}</b> · ${r.team}<br>pace ${r.pace_delta>0?"+":""}${r.pace_delta.toFixed(3)} s/lap · deg ${r.deg?.toFixed(3)} s/lap<br>stops lap ~${r.stop_lap??"?"} · UC ${r.uc_win_pct??"-"}% of ${r.uc_att}`;
+});
+$("map").addEventListener("mouseleave",()=>$("tip").style.display="none");
+// ---------------- table ----------------
+let sortK="pace_delta",asc=true;
+function drawTable(){
+  const tb=$("grid").querySelector("tbody");tb.innerHTML="";
+  const sorted=rows.slice().sort((a,b)=>{
+    const av=a[sortK],bv=b[sortK];
+    if(av==null)return 1;if(bv==null)return -1;
+    return (av<bv?-1:av>bv?1:0)*(asc?1:-1);});
+  const f=(v,d=3,sign=false)=>v==null?"–":(sign&&v>0?"+":"")+(+v).toFixed(d);
+  for(const r of sorted){
+    const tr=document.createElement("tr");
+    if(r.campos)tr.className="campos";
+    const pc=r.pace_delta<0?"good":"bad";
+    tr.innerHTML=`<td>${r.__name}</td><td>${r.team}</td><td>${r.races}</td>
+      <td class="${pc}">${f(r.pace_delta,3,true)}</td><td>${f(r.deg)}</td>
+      <td>${f(r.consistency)}</td><td>${r.stop_lap??"–"}</td><td>${r.sc_stop_pct??"–"}</td>
+      <td>${r.uc_att}</td><td>${r.uc_win_pct??"–"}</td><td>${f(r.crew_delta,2,true)}</td>
+      <td>${f(r.inlap,1)}</td><td>${f(r.outlap,1)}</td>`;
+    tb.appendChild(tr);
+  }
+}
+for(const th of document.querySelectorAll("th")){
+  th.onclick=()=>{const k=th.dataset.k;
+    if(sortK===k)asc=!asc;else{sortK=k;asc=true}
+    drawTable()};
+}
+addEventListener("resize",drawMap);
+drawMap();drawTable();
+</script></body></html>
+"""
+
+
+# --------------------------------------------------------------------------- #
+# CLI
+# --------------------------------------------------------------------------- #
+
+def print_table(profiles: dict) -> None:
+    cols = (f"{'driver':<24s} {'team':<22s} {'R':>2s} {'pace':>7s} {'deg':>6s} "
+            f"{'cons':>5s} {'stop':>4s} {'SC%':>4s} {'UC':>3s} {'UCwin':>5s} "
+            f"{'crew':>5s} {'in':>5s} {'out':>5s}")
+    print(cols)
+    fmt = lambda v, w: (f"{v:>{w}}" if v is not None else " " * (w - 1) + "-")
+    for drv, p in sorted(profiles.items(), key=lambda x: x[1]["pace_delta"]):
+        star = "*" if p["campos"] else " "
+        print(f"{star}{drv:<23.23s} {p['team']:<22.22s} {p['races']:>2d} "
+              f"{p['pace_delta']:>+7.3f} {fmt(p['deg'], 6)} {fmt(p['consistency'], 5)} "
+              f"{fmt(p['stop_lap'], 4)} {fmt(p['sc_stop_pct'], 4)} {p['uc_att']:>3d} "
+              f"{fmt(p['uc_win_pct'], 5)} {fmt(p['crew_delta'], 5)} "
+              f"{fmt(p['inlap'], 5)} {fmt(p['outlap'], 5)}")
+
+
+def main(argv=None) -> int:
+    import argparse
+    p = argparse.ArgumentParser(prog="f2strat rivals")
+    p.add_argument("--db", type=Path, default=Path("data/f2_2026.sqlite"))
+    p.add_argument("--json", type=Path)
+    args = p.parse_args(argv)
+    profiles = profile_season(args.db)
+    print_table(profiles)
+    if args.json:
+        args.json.write_text(json.dumps(profiles, indent=1))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
