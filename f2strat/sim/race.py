@@ -25,7 +25,12 @@ import statistics
 from pathlib import Path
 
 OUTLAP_PENALTY = 2.0   # s, cold tyres (no warmers in F2) — first flying lap add
-MIN_LAPS_BEFORE_STOP = 6   # Art. 38.9: no mandatory stop until 6 laps completed
+# Art. 38.9: no mandatory stop until 6 laps completed. In the FIA documents the
+# stop's LAP label = laps completed at pit entry, and legal stops labelled lap 6
+# appear across events (Imola/Spielberg/Melbourne) -> earliest legal in-lap
+# LABEL is 6, i.e. stop_lap ranges from EARLIEST_STOP_LAP.
+MIN_LAPS_BEFORE_STOP = 6
+EARLIEST_STOP_LAP = 6
 
 
 def strategy_time(n_laps: int, base: float, fuel: float, pit_loss: float,
@@ -47,7 +52,7 @@ def strategy_time(n_laps: int, base: float, fuel: float, pit_loss: float,
 def optimize(n_laps: int, base: float, fuel: float, pit_loss: float,
              deg_prime: float, deg_option: float) -> dict:
     """Sweep all legal stop laps x both compound orders."""
-    first = MIN_LAPS_BEFORE_STOP + 1        # earliest legal in-lap
+    first = EARLIEST_STOP_LAP               # earliest legal in-lap label
     last = n_laps - 1                       # not the last lap
     curves = {}
     best = None

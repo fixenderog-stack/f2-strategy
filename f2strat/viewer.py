@@ -14,16 +14,21 @@ from pathlib import Path
 
 from f2strat.models.fit import load_session, slow_laps
 from f2strat.sim.replay import LiveView, _track_priors, advise_window
-from f2strat.sim.race import MIN_LAPS_BEFORE_STOP
+from f2strat.sim.race import EARLIEST_STOP_LAP
 
 
-def build_payload(db: Path, event: str, prior_db: Path | None) -> dict:
+def build_payload(db: Path, event: str, prior_db: Path | None,
+                  team: str | None = None) -> dict:
     con = sqlite3.connect(db)
     sid, laps, stops = load_session(con, event, "r2")
     year, circuit = con.execute(
         "SELECT year, event FROM sessions WHERE id=?", (sid,)).fetchone()
-    drivers = {car: {"name": name, "team": team} for car, name, team in con.execute(
+    drivers = {car: {"name": name, "team": team_} for car, name, team_ in con.execute(
         "SELECT car, driver, team FROM drivers WHERE session_id=?", (sid,))}
+    tcars = []
+    if team:
+        from f2strat.sim.replay import team_cars
+        tcars = team_cars(con, sid, team)
     con.close()
 
     n_laps = max(max(cl) for cl in laps.values())
@@ -48,6 +53,10 @@ def build_payload(db: Path, event: str, prior_db: Path | None) -> dict:
 
     # per-lap frames: standings + advice (advice via the live view, data <= N)
     view = LiveView(laps, stops)
+    advisor = None
+    if tcars:
+        from f2strat.strategy import TeamAdvisor
+        advisor = TeamAdvisor(view, n_laps, tcars, prior_deg, pit_loss)
     frames = []
     base = None
     import statistics
@@ -89,20 +98,25 @@ def build_payload(db: Path, event: str, prior_db: Path | None) -> dict:
                          "pit": 0,
                          "stops": len([l for l in stops.get(car, []) if l <= N])})
         unstopped = [r["car"] for r in rows if r["stops"] == 0]
+        flags = advisor.evaluate(N in sc, base) if advisor else []
         frames.append({
             "lap": N, "sc": N in sc, "advice": advice,
-            "scAlert": bool(N in sc and N > MIN_LAPS_BEFORE_STOP and unstopped),
+            "scAlert": bool(N in sc and N >= EARLIEST_STOP_LAP and unstopped),
             "rows": rows,
+            "flags": [{"car": f["car"], "type": f["type"], "msg": f["msg"],
+                       "urgent": f["urgent"]} for f in flags],
         })
 
     final = frames[-1]["rows"]
     top5 = [r["car"] for r in final[:5]]
+    highlight = tcars + [c for c in top5 if c not in tcars]
     return {
         "event": event, "year": year, "nLaps": n_laps,
         "priorDeg": prior_deg, "pitLoss": pit_loss,
+        "team": team, "teamCars": tcars,
         "drivers": {str(k): v for k, v in drivers.items()},
         "gaps": {str(k): v for k, v in gaps.items()},
-        "frames": frames, "defaultHighlight": top5,
+        "frames": frames, "defaultHighlight": highlight[:5],
         "stops": {str(k): v for k, v in stops.items()},
     }
 
@@ -143,6 +157,18 @@ input[type=range]{flex:1;min-width:160px;accent-color:var(--s1)}
 .advice{font-size:12.5px;color:var(--ink2);margin-top:8px;border-top:1px solid var(--grid);padding-top:8px}
 .advice b{color:var(--ink)}
 .alert{color:var(--warn);font-weight:600}
+.pw{margin-top:12px}
+.pw h2{font-size:12px;letter-spacing:.08em;color:var(--muted);text-transform:uppercase;margin-bottom:6px}
+.pwlog{max-height:300px;overflow-y:auto;font-size:12px}
+.pwitem{padding:5px 8px;border-left:3px solid var(--axis);margin-bottom:5px;
+  background:rgba(255,255,255,.02);border-radius:0 6px 6px 0;color:var(--ink2)}
+.pwitem b{color:var(--ink)}
+.pwitem.urgent{border-left-color:var(--warn)}
+.pwitem.urgent .pwtype{color:var(--warn)}
+.pwtype{font-weight:700;font-size:10.5px;letter-spacing:.05em}
+.pwlap{color:var(--muted);font-variant-numeric:tabular-nums}
+.teamtag{font-size:9.5px;font-weight:700;letter-spacing:.05em;color:var(--s1);
+  border:1px solid var(--s1);border-radius:4px;padding:0 4px;margin-left:5px;vertical-align:1px}
 table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
 th{color:var(--muted);font-size:10.5px;text-transform:uppercase;letter-spacing:.07em;
   text-align:left;padding:3px 6px;border-bottom:1px solid var(--axis)}
@@ -177,6 +203,10 @@ svg .dl{font-weight:600;font-size:11.5px}
     </tr></thead><tbody></tbody></table>
     <div class="legendnote">Click a row to highlight it on the chart (up to 5).</div>
     <div class="advice" id="advice"></div>
+    <div class="pw" id="pitwall" style="display:none">
+      <h2 id="pwTitle">Pit wall</h2>
+      <div class="pwlog" id="pwLog"></div>
+    </div>
   </div>
   <div class="panel">
     <svg id="chart" width="100%" height="560" role="img" aria-label="Gap to leader per lap"></svg>
@@ -207,9 +237,10 @@ function drawTower(){
     const tr=document.createElement("tr");
     const ci=colorOf(r.car);
     if(ci!=null){tr.className="hl";tr.style.setProperty("--hlc",COLORS[ci]);}
+    const tag=(D.teamCars||[]).includes(r.car)?`<span class="teamtag">${D.team.toUpperCase()}</span>`:"";
     tr.innerHTML=`<td>${r.pos}</td>
       <td>${ci!=null?`<span class="chip" style="background:${COLORS[ci]}"></span>`:""}`+
-      `${sname(r.car)} <span class="num">#${r.car}</span>${r.pit?` <span class="pit">PIT</span>`:""}</td>
+      `${sname(r.car)} <span class="num">#${r.car}</span>${tag}${r.pit?` <span class="pit">PIT</span>`:""}</td>
       <td>${r.gap}</td><td>${fmt(r.last)}</td><td>${r.stops||""}</td>`;
     tr.onclick=()=>{const i=hl.indexOf(r.car);
       if(i>=0)hl.splice(i,1);else{if(hl.length>=5)hl.shift();hl.push(r.car);}
@@ -226,6 +257,20 @@ function drawStatus(){
   if(f.scAlert)a+=`${a?" &nbsp;·&nbsp; ":""}<span class="alert">&#9888; SC and cars yet to stop — cheap stop NOW</span>`;
   if(cur<=6)a+=`${a?" &nbsp;·&nbsp; ":""}mandatory-stop window opens after 6 laps`;
   $("advice").innerHTML=a||"&nbsp;";
+}
+function drawPitwall(){
+  if(!(D.teamCars||[]).length)return;
+  $("pitwall").style.display="block";
+  $("pwTitle").textContent=`${D.team} pit wall — ${D.teamCars.map(c=>sname(c)+" #"+c).join(" · ")}`;
+  const items=[];
+  for(let i=cur-1;i>=0;i--)
+    for(const f of (D.frames[i].flags||[]))
+      items.push({lap:i+1,...f});
+  $("pwLog").innerHTML=items.length?items.map(f=>
+    `<div class="pwitem${f.urgent?" urgent":""}">
+      <span class="pwlap">L${f.lap}</span> <b>${sname(f.car)}</b>
+      <span class="pwtype">${f.type.replace(/_/g," ")}</span><br>${f.msg}</div>`).join("")
+    :`<div class="pwitem">no calls yet — window opens after 6 laps</div>`;
 }
 const M={l:46,r:86,t:12,b:26};
 function drawChart(){
@@ -270,7 +315,7 @@ function drawChart(){
 }
 function render(){$("lap").value=cur;
   $("lapLabel").textContent=`LAP ${cur} / ${D.nLaps}`;
-  drawTower();drawStatus();drawChart();}
+  drawTower();drawStatus();drawChart();drawPitwall();}
 $("lap").oninput=e=>{cur=+e.target.value;render()};
 $("play").onclick=()=>{
   if(playing){clearInterval(playing);playing=null;$("play").innerHTML="&#9654; Play";return}
@@ -311,9 +356,12 @@ def main(argv=None) -> int:
     p.add_argument("--db", type=Path, default=Path("data/f2.sqlite"))
     p.add_argument("--prior-db", type=Path, default=None)
     p.add_argument("--event", required=True)
+    p.add_argument("--team", default="campos",
+                   help="team pattern for the pit-wall panel ('' to disable)")
     p.add_argument("--out", type=Path, default=None)
     args = p.parse_args(argv)
-    payload = build_payload(args.db, args.event, args.prior_db)
+    payload = build_payload(args.db, args.event, args.prior_db,
+                            team=args.team or None)
     out = args.out or Path(f"replay_{args.event}_{payload['year']}.html")
     out.write_text(render_html(payload), encoding="utf-8")
     print(f"[viewer] wrote {out} — double-click to open")

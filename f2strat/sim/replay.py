@@ -25,7 +25,7 @@ import statistics
 from pathlib import Path
 
 from f2strat.models.fit import FUEL_PRIOR, SC_FACTOR, load_session, slow_laps
-from f2strat.sim.race import MIN_LAPS_BEFORE_STOP, OUTLAP_PENALTY
+from f2strat.sim.race import EARLIEST_STOP_LAP, MIN_LAPS_BEFORE_STOP, OUTLAP_PENALTY
 
 UNDERCUT_RANGE_S = 3.0   # rival within this gap ahead = undercut candidate
 
@@ -57,23 +57,30 @@ class LiveView:
     def cars(self):
         return [c for c in self._laps if any(l <= self.n for l in self._laps[c])]
 
-    # -- online SC detection ------------------------------------------------ #
-    def sc_now(self) -> bool:
-        ts = [r["t"] for c in self._laps.values()
-              for lap, r in c.items() if lap == self.n and not r["pit"]]
-        if len(ts) < 5:
-            return False
-        greens = []
+    # -- online SC detection (retrospective) --------------------------------- #
+    def slow_so_far(self) -> set[int]:
+        """SC/slow laps among laps 1..n, re-classified every lap against the
+        fastest field-median seen so far — so the opening laps of an SC start
+        get flagged as soon as the first green laps establish a reference."""
+        per_lap: dict[int, list[float]] = {}
         for c in self._laps.values():
             for lap, r in c.items():
                 if lap <= self.n and not r["pit"]:
-                    greens.append(r["t"])
-        return statistics.median(ts) > SC_FACTOR * (
-            sorted(greens)[max(0, len(greens) // 4)])
+                    per_lap.setdefault(lap, []).append(r["t"])
+        med = {lap: statistics.median(v) for lap, v in per_lap.items()
+               if len(v) >= 3}
+        if not med:
+            return set()
+        ref = min(med.values())
+        return {lap for lap, m in med.items() if m > SC_FACTOR * ref}
+
+    def sc_now(self) -> bool:
+        return self.n in self.slow_so_far()
 
     # -- rolling deg fit (per stint index, clean laps seen so far) ---------- #
     def deg_estimate(self) -> dict:
         """{stint_index: (median_slope, n_cars_supporting)}"""
+        slow = self.slow_so_far()   # SC laps poison deg slopes — exclude them
         by_stint: dict[int, list[float]] = {}
         for car in self._laps:
             bounds = [0] + self.stops_done(car)
@@ -82,7 +89,8 @@ class LiveView:
                 pts = []
                 for lap in range(start + 1, end + 1):
                     r = self.car_laps(car).get(lap)
-                    if r is None or r["pit"] or lap == 1 or lap == start + 1 and s > 0:
+                    if r is None or r["pit"] or lap == 1 or lap in slow \
+                            or (lap == start + 1 and s > 0):
                         continue
                     pts.append((lap - start, r["t"] - FUEL_PRIOR * lap))
                 if len(pts) >= 5:
@@ -120,7 +128,7 @@ def advise_window(view: LiveView, n_laps: int, pit_loss: float, base: float,
 
     d1 = pick(1, prior[0])
     d2 = pick(2, prior[1])
-    first = max(MIN_LAPS_BEFORE_STOP + 1, view.n + 1)
+    first = max(EARLIEST_STOP_LAP, view.n + 1)
     if first >= n_laps:
         return None
     def total(L):
@@ -161,8 +169,14 @@ def _track_priors(event: str, prior_db: Path | None) -> tuple[tuple[float, float
     return deg, pit
 
 
+def team_cars(con: sqlite3.Connection, sid: int, pattern: str) -> list[int]:
+    return [c for (c,) in con.execute(
+        "SELECT car FROM drivers WHERE session_id=? AND team LIKE ? ORDER BY car",
+        (sid, f"%{pattern}%"))]
+
+
 def replay(db: Path, event: str, quiet: bool = False,
-           prior_db: Path | None = None) -> dict:
+           prior_db: Path | None = None, team: str | None = None) -> dict:
     con = sqlite3.connect(db)
     sid, laps, stops = load_session(con, event, "r2")
     n_laps = max(max(cl) for cl in laps.values())
@@ -170,7 +184,17 @@ def replay(db: Path, event: str, quiet: bool = False,
 
     prior_deg, pit_loss = _track_priors(event, prior_db)
 
+    advisor = None
+    team_flags: list[dict] = []
+    tcars: list[int] = []
+    if team:
+        from f2strat.strategy import TeamAdvisor
+        tcars = team_cars(con, sid, team)
+
     view = LiveView(laps, stops)
+    if team and tcars:
+        from f2strat.strategy import TeamAdvisor
+        advisor = TeamAdvisor(view, n_laps, tcars, prior_deg, pit_loss)
     gap_errs, sc_online = [], set()
     advice_log = {}          # lap -> (lo, hi) recommendation active that lap
     sc_alerts = []
@@ -181,8 +205,7 @@ def replay(db: Path, event: str, quiet: bool = False,
     for _ in range(n_laps):
         view.advance()
         N = view.n
-        if view.sc_now():
-            sc_online.add(N)
+        sc_online |= view.slow_so_far()   # retrospective — see slow_so_far()
 
         # gap board vs official gap column
         times = {}
@@ -210,8 +233,11 @@ def replay(db: Path, event: str, quiet: bool = False,
             if w:
                 advice_log[N] = w
 
+        if advisor is not None:
+            team_flags.extend(advisor.evaluate(N in sc_online, base))
+
         # SC cheap-stop alert: SC on, mandatory window open, car not stopped
-        if N in sc_online and N > MIN_LAPS_BEFORE_STOP:
+        if N in sc_online and N >= EARLIEST_STOP_LAP:
             for car in view.cars():
                 if not view.stops_done(car):
                     sc_alerts.append((N, car))
@@ -303,6 +329,21 @@ def replay(db: Path, event: str, quiet: bool = False,
             print(f" SC cheap-stop alerts fired for {res['sc_alert_cars']} cars")
         if tries:
             print(f" undercut predictions: {hits}/{tries} correct")
+        if team_flags:
+            names = {c: d for c, d in con.execute(
+                "SELECT car, driver FROM drivers WHERE session_id=?", (sid,))}
+            print(f"\n --- {team.upper()} pit-wall feed "
+                  f"(cars {', '.join('#'+str(c) for c in tcars)}) ---")
+            for f in team_flags:
+                mark = "!" if f["urgent"] else " "
+                who = names.get(f["car"], f"#{f['car']}").split()[-1]
+                print(f" {mark} L{f['lap']:>2d} {who:<14.14s} "
+                      f"{f['type']:<15s} {f['msg']}")
+            actual = {c: stops.get(c, [None])[0] for c in tcars}
+            print(f"   (actual stops: " + ", ".join(
+                f"{names.get(c,'#'+str(c)).split()[-1]} lap {l}"
+                for c, l in actual.items()) + ")")
+    res["team_flags"] = team_flags
     con.close()
     return res
 
@@ -315,6 +356,8 @@ def main(argv=None) -> int:
                    help="last season's DB for pre-race deg/pit-loss priors")
     p.add_argument("--event", action="append",
                    help="event slug (repeatable); default: all in DB")
+    p.add_argument("--team", help="team name pattern (e.g. campos) — print the "
+                   "pit-wall advisory feed for that team's cars")
     args = p.parse_args(argv)
     con = sqlite3.connect(args.db)
     events = args.event or [e for (e,) in con.execute(
@@ -322,7 +365,7 @@ def main(argv=None) -> int:
     con.close()
     for ev in events:
         try:
-            replay(args.db, ev, prior_db=args.prior_db)
+            replay(args.db, ev, prior_db=args.prior_db, team=args.team)
         except Exception as exc:  # noqa: BLE001 — smoke test must report, not die
             print(f"\n== {ev}: REPLAY FAILED: {exc!r}")
     return 0
