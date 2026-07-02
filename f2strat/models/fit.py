@@ -35,6 +35,15 @@ MIN_STINT_CLEAN = 4     # stints shorter than this (clean laps) are not fitted
 # collinear and CANNOT be fitted jointly — the fuel slope is then FIXED to this
 # prior. Value = median of the joint fits on the identifiable multi-stint 2025
 # feature races (sakhir/imola/spielberg/yas/monza/budapest/lusail: -0.08..-0.10).
+#
+# Physics cross-check (2026-07-02): no consumption figure exists in the regs —
+# the 2026 FIA F2 Technical Regulations (resources/f2_2026_technical.pdf) only
+# set min mass 793 kg without fuel; the official spec (fiaformula2.com car page)
+# gives the FT5 tank as 125 L (~92 kg) and 795 kg min with driver. A feature
+# (~170 km, ~33 laps) on a sub-tank load => burn <= ~2.8 kg/lap; at the published
+# ~0.03 s/kg/lap mass sensitivity (TUM race-simulation params) the fuel effect
+# is <= ~0.085 s/lap. -0.09 therefore = fuel effect near its physical ceiling
+# plus a small track-evolution share; it cannot be MOSTLY evolution.
 FUEL_PRIOR = -0.09
 MIN_MULTI_STINT_CARS = 4  # joint fuel fit needs at least this many 2+-stint cars
 
