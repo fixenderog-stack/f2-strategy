@@ -51,9 +51,11 @@ def load_session(con: sqlite3.Connection, event: str, sess: str):
         raise KeyError(f"no session {event} {sess}")
     sid = sid[0]
     laps = {}
-    for car, lap, pos, laptime, pit in con.execute(
-            "SELECT car, lap, pos, laptime_s, pit FROM laps WHERE session_id=?", (sid,)):
-        laps.setdefault(car, {})[lap] = {"pos": pos, "t": laptime, "pit": pit}
+    for car, lap, pos, laptime, pit, gap_s in con.execute(
+            "SELECT car, lap, pos, laptime_s, pit, gap_s FROM laps WHERE session_id=?",
+            (sid,)):
+        laps.setdefault(car, {})[lap] = {"pos": pos, "t": laptime, "pit": pit,
+                                         "gap_s": gap_s}
     stops = {}
     for car, lap in con.execute(
             "SELECT car, lap FROM pitstops WHERE session_id=? ORDER BY lap", (sid,)):
@@ -206,7 +208,8 @@ def pit_loss(con: sqlite3.Connection, sid: int, laps: dict, stops: dict,
             losses.append({"car": car, "lap": stop_lap,
                            "loss_s": round(t_in + t_out - 2 * base, 3)})
     transit = [r[0] for r in con.execute(
-        "SELECT duration_s FROM pitstops WHERE session_id=?", (sid,))]
+        "SELECT duration_s FROM pitstops WHERE session_id=?", (sid,))
+        if r[0] is not None]  # synthesized stops (no pitstopsummary) lack durations
     return {
         "n_green_stops": len(losses),
         "pit_loss_median_s": round(statistics.median(

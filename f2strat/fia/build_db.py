@@ -88,6 +88,18 @@ def build(pdf_root: Path, db_path: Path, year: int) -> None:
                     con.execute(
                         "INSERT OR IGNORE INTO drivers VALUES(?,?,?,?)",
                         (sid, r["car"], r["driver"], r["team"]))
+            else:
+                # some packs ship without a pitstopsummary (e.g. Melbourne 2026)
+                # — synthesize stops from the history chart's PIT flags so the
+                # stint structure survives (duration unknown)
+                for i, (car, lap) in enumerate(con.execute(
+                        "SELECT car, lap FROM laps WHERE session_id=? AND pit=1 "
+                        "ORDER BY car, lap", (sid,)).fetchall()):
+                    stop_n = con.execute(
+                        "SELECT COUNT(*)+1 FROM pitstops WHERE session_id=? AND car=?",
+                        (sid, car)).fetchone()[0]
+                    con.execute("INSERT OR IGNORE INTO pitstops VALUES(?,?,?,?,?,?)",
+                                (sid, car, lap, stop_n, None, None))
 
             cls = next((p for (s, d), p in docs.items()
                         if s == sess and "classification" in d), None)
