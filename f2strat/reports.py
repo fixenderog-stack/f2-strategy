@@ -154,10 +154,11 @@ def race_report(db: Path, series, event, sess) -> str | None:
 
 def wrap_html(md: str, title: str) -> str:
     return ("<!DOCTYPE html><html><head><meta charset='utf-8'>"
+            "<meta name='viewport' content='width=device-width, initial-scale=1'>"
             "<meta name='robots' content='noindex'><title>" + title +
             "</title></head><body style='background:#0d0d0d;color:#c3c2b7;"
-            "font:14px/1.6 system-ui;padding:28px'><pre>" + md +
-            "</pre></body></html>")
+            "font:13px/1.6 system-ui;padding:16px'>"
+            "<pre style='overflow-x:auto'>" + md + "</pre></body></html>")
 
 
 def main(argv=None) -> int:

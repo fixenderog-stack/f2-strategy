@@ -29,6 +29,21 @@ DEADLINE = dt.datetime(2026, 7, 9, 6, 0)
 DOCS_PAGE = ("https://www.fia.com/documents/championships/"
              "formula-2-championship-44/season/season-2026-2072")
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
+NTFY_TOPIC = "f2strat-campos-x7q2m9"   # private-ish; subscribe in the ntfy app
+SITE = "https://f2strat.vercel.app"
+
+
+def notify(title: str, msg: str, url: str | None = None) -> None:
+    """Push to the founder's phone via ntfy.sh (no account needed)."""
+    try:
+        import requests
+        headers = {"Title": title.encode("utf-8"), "Tags": "checkered_flag"}
+        if url:
+            headers["Click"] = url
+        requests.post(f"https://ntfy.sh/{NTFY_TOPIC}", data=msg.encode("utf-8"),
+                      headers=headers, timeout=15)
+    except Exception as exc:  # noqa: BLE001
+        log(f"ntfy failed: {exc!r}")
 
 
 def log(msg: str) -> None:
@@ -116,6 +131,8 @@ def main() -> int:
                   "--year", "2026", "--html", "site/fp-silverstone.html"])
         log(f"FP report rc={rc} -> site/fp-silverstone.html")
         deploy_needed = True
+        notify("F2 FP long-run analysis ready", "Friday long-run read is up.",
+               f"{SITE}/fp-silverstone.html")
 
     # per-session competitive-analysis reports, both series (idempotent: state file)
     if changed:
@@ -145,6 +162,11 @@ def main() -> int:
                 if rc == 0:
                     state[key] = True
                     deploy_needed = True
+                    notify(f"{series.upper()} {sess} report ready",
+                           f"Silverstone {series.upper()} "
+                           f"{ {'p0':'practice','q0':'qualifying','r1':'sprint','r2':'feature'}[sess] } "
+                           "competitive analysis is up.",
+                           f"{SITE}/report-{series}-{EVENT}-{sess}.html")
         state_f.parent.mkdir(exist_ok=True)
         state_f.write_text(_json.dumps(state))
 
@@ -192,6 +214,9 @@ def main() -> int:
             marker.write_text(ghash)
             log("SUNDAY_PLAN.md + site/plan-silverstone.html written")
             deploy_needed = True
+            notify("Sunday strategy plan ready",
+                   "MC plan from the real qualifying grid is up.",
+                   f"{SITE}/plan-silverstone.html")
 
     if deploy_needed:
         run([sys.executable, "build_site.py"])
