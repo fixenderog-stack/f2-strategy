@@ -30,8 +30,8 @@ EVENTS = {
         "silverstone", "spa-francorchamps", "budapest", "monza", "baku",
         "lusail", "yas-marina",
     ],
-    2026: [  # season in progress; extend as events happen
-        "melbourne", "spielberg",
+    2026: [  # season in progress; extend as events happen (probe: see README)
+        "melbourne", "miami", "spielberg", "silverstone",
     ],
 }
 
