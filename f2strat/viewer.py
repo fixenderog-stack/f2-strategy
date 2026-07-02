@@ -90,8 +90,9 @@ def build_payload(db: Path, event: str, prior_db: Path | None,
         # one-stop race: the window advice and SC alert are only meaningful
         # while OUR cars still owe their mandatory stop (team-scoped when a
         # team is configured; otherwise while anyone is yet to stop)
-        team_pending = ([c for c in tcars if not view.stops_done(c)]
-                        if tcars else None)
+        team_pending = ([c for c in tcars if not view.stops_done(c)
+                         and view.car_laps(c) and max(view.car_laps(c)) >= N - 1]
+                        if tcars else None)   # pending AND still running
         advice = None
         if base is not None and N < n_laps - 2 and (team_pending is None
                                                     or team_pending):

@@ -50,6 +50,8 @@ class TeamAdvisor:
         # {p_race, hazard_per_lap, phases, races}
         self.sc_risk = sc_risk or {}
         self._fired: set[tuple] = set()   # (car, type[, rival]) edge memory
+        self._sc_phase = 0                # increments on each new SC phase
+        self._sc_prev = False
 
     def _sc_option(self, until_lap: int) -> tuple[float, float] | None:
         """(P(new SC before until_lap), expected saving s) from the track hazard."""
@@ -168,11 +170,22 @@ class TeamAdvisor:
 
     def evaluate(self, sc_active: bool, base: float | None) -> list[dict]:
         N = self.view.n
+        if sc_active and not self._sc_prev:
+            self._sc_phase += 1
+        self._sc_prev = sc_active
         flags = []
         gaps = self._gaps_now()
 
         for car in self.team:
-            if car not in self.view.cars():
+            cl = self.view.car_laps(car)
+            if not cl:
+                continue
+            if max(cl) < N - 1:
+                # crashed / stopped on track: suspend all advice (once)
+                if not self._stopped(car) and self._once((car, "RETIRED")):
+                    flags.append({"lap": N, "car": car, "type": "RETIRED",
+                                  "msg": "no longer running — advice suspended",
+                                  "urgent": False})
                 continue
             stopped = self._stopped(car)
             window = None
@@ -221,18 +234,24 @@ class TeamAdvisor:
                 emit("OPTIMUM", f"inside the free-track window "
                      f"(laps {window[0]}–{window[1]}) — box when traffic allows; "
                      + self._rejoin(car, gaps) + sc_note, once_key=())
-            if not stopped and N >= self.n_laps - 6:
+            if not stopped and self.n_laps - 6 <= N < self.n_laps - 1:
+                left = self.n_laps - 1 - N   # legal in-laps remaining (N+1..n-1)
                 emit("WINDOW_CLOSING",
-                     f"only {self.n_laps - 1 - N} legal laps left for the "
-                     f"mandatory stop — box NOW", urgent=True, once_key=(N,))
+                     ("LAST chance — box NEXT lap or take the +30s penalty"
+                      if left == 1 else
+                      f"only {left} legal laps left for the mandatory stop — box NOW"),
+                     urgent=True, once_key=(N,))
 
-            # SC cheap stop (repeats while it holds)
-            if sc_active and not stopped and N >= EARLIEST_STOP_LAP:
+            # SC cheap stop — once per SC PHASE, and never on the last lap
+            # (a stop on the final lap is not permitted, Art. 38.9)
+            if sc_active and not stopped and \
+                    EARLIEST_STOP_LAP <= N < self.n_laps - 1:
                 saving = 0.26 * self.pit_loss
                 emit("SC_STOP",
                      f"SC/slow track & stop pending — BOX NOW, saves ~{saving:.0f}s "
                      f"vs green stop (confirm FULL SC: a VSC stop does not count); "
-                     + self._rejoin(car, gaps), urgent=True)
+                     + self._rejoin(car, gaps), urgent=True,
+                     once_key=(self._sc_phase,))
 
             # undercut threats / opportunities vs unstopped same-lap rivals
             g_me = gaps.get(car)

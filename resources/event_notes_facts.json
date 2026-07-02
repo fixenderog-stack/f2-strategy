@@ -1,0 +1,210 @@
+{
+ "2025-sakhir": {
+  "files": [
+   "2025-sakhir-event-notes-v3.pdf"
+  ],
+  "pit_speed_kmh": 60,
+  "pit_lane_length_m": null,
+  "drs_zones": 3,
+  "sc_lines_notes": null,
+  "other_strategy_notes": "VSC test at start of FP; practice starts only from marked boxes RHS of pit lane (incl. when Pit Exit open for race); support pit lane doubles as emergency-vehicle route to Medical Centre."
+ },
+ "2025-jeddah": {
+  "files": [
+   "2025-jeddah-event-notes-v2.pdf"
+  ],
+  "pit_speed_kmh": 60,
+  "pit_lane_length_m": null,
+  "drs_zones": 3,
+  "sc_lines_notes": "Pit entry and pit exit lines are highlighted blue; Safety Car lines are highlighted blue",
+  "other_strategy_notes": "VSC test at start of FP; trolleys/cars transfer on track wrong-direction from T8 into F1 pit lane via pit exit; blue lines behind apex white lines at T2/5/8/9/14/17 for track limits."
+ },
+ "2025-imola": {
+  "files": [
+   "2025-imola-event-notes-v2.pdf"
+  ],
+  "pit_speed_kmh": 60,
+  "pit_lane_length_m": null,
+  "drs_zones": 1,
+  "sc_lines_notes": null,
+  "other_strategy_notes": "VSC test at start of FP; practice starts only from marked boxes RHS near end of speed-limit sign, NOT when Pit Exit is open for the races (unlike most rounds)."
+ },
+ "2025-monte-carlo": {
+  "files": [
+   "2025-monte-carlo-event-notes-v3.pdf"
+  ],
+  "pit_speed_kmh": 60,
+  "pit_lane_length_m": null,
+  "drs_zones": null,
+  "sc_lines_notes": null,
+  "other_strategy_notes": "Team members push cars from start of F1 pit lane to garages; VSC test at start of FP; DRS article refers to 'the activation zone' (singular; count not stated)."
+ },
+ "2025-barcelona": {
+  "files": [
+   "2025-barcelona-event-notes-v2.pdf"
+  ],
+  "pit_speed_kmh": 60,
+  "pit_lane_length_m": null,
+  "drs_zones": null,
+  "sc_lines_notes": null,
+  "other_strategy_notes": "VSC test at start of FP; practice starts only from marked boxes RHS after the pit exit lights, including any time Pit Exit is open for the races."
+ },
+ "2025-spielberg": {
+  "files": [
+   "2025-spielberg-event-notes-v2.pdf"
+  ],
+  "pit_speed_kmh": 60,
+  "pit_lane_length_m": null,
+  "drs_zones": null,
+  "sc_lines_notes": null,
+  "other_strategy_notes": "Crossing dotted white line at pit entry before VSC/SC shown or pit closure counts as entered pit lane for penalty/mandatory-stop service; VSC test at start of FP."
+ },
+ "2025-silverstone": {
+  "files": [
+   "2025-silverstone-event-notes-v2.pdf"
+  ],
+  "pit_speed_kmh": 60,
+  "pit_lane_length_m": null,
+  "drs_zones": null,
+  "sc_lines_notes": null,
+  "other_strategy_notes": "VSC test at start of FP; DRS panels listed as one combined set (zones not enumerated); no unusual pit entry/exit rules noted."
+ },
+ "2025-spa-francorchamps": {
+  "files": [
+   "2025-spa-francorchamps-event-notes-v2.pdf",
+   "2025-spa-francorchamps-pit-lane-maps.pdf"
+  ],
+  "pit_speed_kmh": 60,
+  "pit_lane_length_m": null,
+  "drs_zones": null,
+  "sc_lines_notes": null,
+  "other_strategy_notes": "F2 operates from Endurance Pit Lane, transfers to F1 pit lane for sessions (races: on marked tyres); VSC test at start of FP."
+ },
+ "2025-budapest": {
+  "files": [
+   "2025-budapest-event-notes-v3.pdf",
+   "2025-budapest-pit-lane-maps.pdf"
+  ],
+  "pit_speed_kmh": 60,
+  "pit_lane_length_m": null,
+  "drs_zones": null,
+  "sc_lines_notes": null,
+  "other_strategy_notes": "DRS may not be used entering pit entry (Activation Zone 1) or rejoining from pit lane (Activation Zone 2), driver responsibility; VSC test during transfer to F1 pit lane; recovery gates at grid 6/18."
+ },
+ "2025-monza": {
+  "files": [
+   "2025-monza-event-notes-v2.pdf",
+   "2025-monza-pit-lane-maps.pdf"
+  ],
+  "pit_speed_kmh": 60,
+  "pit_lane_length_m": null,
+  "drs_zones": null,
+  "sc_lines_notes": null,
+  "other_strategy_notes": "VSC test at start of FP; pit lane map published separately (Event Doc 8); DRS panels one combined set (zones not enumerated)."
+ },
+ "2025-baku": {
+  "files": [
+   "2025-baku-event-notes-v3.pdf",
+   "2025-baku-pit-lane-maps.pdf"
+  ],
+  "pit_speed_kmh": 60,
+  "pit_lane_length_m": null,
+  "drs_zones": null,
+  "sc_lines_notes": null,
+  "other_strategy_notes": "Restart weaving banned from exit of T20 at DRS Detection 2 line; VSC test at start of FP (all cars must leave pit lane immediately); practice starts from marked boxes LHS at pit exit."
+ },
+ "2025-lusail": {
+  "files": [
+   "2025-lusail-event-notes-v2.pdf",
+   "2025-lusail-pit-lane-maps.pdf"
+  ],
+  "pit_speed_kmh": 60,
+  "pit_lane_length_m": null,
+  "drs_zones": null,
+  "sc_lines_notes": null,
+  "other_strategy_notes": "VSC test on transfer lap to F1 pit lane; pit entry may be closed before cars return (safety); mandatory pit stop not allowed during VSC unless already in pit entry/pit lane."
+ },
+ "2025-yas-marina": {
+  "files": [
+   "2025-yas-marina-event-notes-v3.pdf",
+   "2025-yas-marina-pit-lane-maps.pdf"
+  ],
+  "pit_speed_kmh": 60,
+  "pit_lane_length_m": null,
+  "drs_zones": null,
+  "sc_lines_notes": "any driver crossing the Safety Car Line 1 to the right-hand side of the orange bollard at pit entry will be considered as entering the pit lane",
+  "other_strategy_notes": "Excessively slow in pit exit road (ref 40 kph) referred to Stewards; pit entry may be closed early for safety; VSC test at start of FP; mandatory stop not during VSC unless already in entry/lane."
+ },
+ "2025-melbourne": {
+  "files": [
+   "2025-melbourne-event-notes-v2.pdf"
+  ],
+  "pit_speed_kmh": 60,
+  "pit_lane_length_m": null,
+  "drs_zones": 4,
+  "sc_lines_notes": "Safety Car lines 1 and 2 highlighted blue",
+  "other_strategy_notes": "Race suspension: cars stop in fast lane of F1 pit lane, first car ~2 m before pit-lane finish line; pit entry road lines now WHITE not yellow; VSC test at start of FP."
+ },
+ "2026-melbourne": {
+  "files": [
+   "2026-melbourne-competition-notes-v1.pdf",
+   "2026-melbourne-pit-lane-drawings.pdf"
+  ],
+  "pit_speed_kmh": 60,
+  "pit_lane_length_m": null,
+  "drs_zones": null,
+  "sc_lines_notes": null,
+  "other_strategy_notes": "Dotted white line at Pit Exit marks track edge; pit entry may be closed early for safety; VSC test at start of FP; mandatory stop not during VSC unless already in pit entry/lane."
+ },
+ "2026-miami": {
+  "files": [
+   "2026-miami-competition-notes-v4.pdf",
+   "2026-miami-pit-lane-drawings-v2.pdf"
+  ],
+  "pit_speed_kmh": 60,
+  "pit_lane_length_m": null,
+  "drs_zones": null,
+  "sc_lines_notes": "Any driver passing to the right-hand side of the white line separating the track from the pit entry road at Safety Car Line 1 will be considered as entering the pit lane",
+  "other_strategy_notes": "SC Line 1 white line/bollard defines pit-entry commitment; pit entry may be closed early for safety; VSC test at start of FP; mandatory stop not during VSC unless already in pit entry/lane."
+ },
+ "2026-monaco": {
+  "files": [
+   "2026-monaco-competition-notes-v1.pdf",
+   "2026-monaco-pit-lane-drawings-v2.pdf"
+  ],
+  "pit_speed_kmh": 60,
+  "pit_lane_length_m": null,
+  "drs_zones": null,
+  "sc_lines_notes": null,
+  "other_strategy_notes": "Team members push cars from start of F1 pit lane to garages; pit entry may be closed early for safety; VSC test at start of FP."
+ },
+ "2026-montreal": {
+  "files": [
+   "2026-montreal-competition-notes-v3.pdf",
+   "2026-montreal-pit-lane-drawings-v2.pdf"
+  ],
+  "pit_speed_kmh": 60,
+  "pit_lane_length_m": null,
+  "drs_zones": null,
+  "sc_lines_notes": "Added dashed line at pit entry before the Safety Car line 1",
+  "other_strategy_notes": "Dashed line added at pit entry before SC Line 1; pit entry may be closed early for safety; VSC test at start of FP; mandatory stop not during VSC unless already in pit entry/lane."
+ },
+ "2026-spielberg": {
+  "files": [
+   "2026-spielberg-pit-lane-drawings.pdf"
+  ],
+  "pit_speed_kmh": null,
+  "pit_lane_length_m": null,
+  "drs_zones": null,
+  "sc_lines_notes": null,
+  "other_strategy_notes": "No F2 competition notes found in the FIA F2 documents system for this event; only pit lane drawings + circuit map published."
+ },
+ "2026-silverstone": {
+  "files": [],
+  "pit_speed_kmh": null,
+  "pit_lane_length_m": null,
+  "drs_zones": null,
+  "sc_lines_notes": null,
+  "other_strategy_notes": "F2 competition notes not yet published at harvest (event 02-05 Jul 2026, harvested day 1); only an F3 competition-notes doc misfiled in the F2 system."
+ }
+}
