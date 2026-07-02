@@ -37,12 +37,27 @@ def _clean_laps(car_laps: dict, sc: set, out_laps: set) -> list[float]:
             if not r["pit"] and lap != 1 and lap not in sc and lap not in out_laps]
 
 
+def _slope(pts: list[tuple[int, float]]) -> float | None:
+    """OLS slope of (age, value); None if degenerate."""
+    if len(pts) < 5:
+        return None
+    xs = [a for a, _ in pts]
+    ys = [v for _, v in pts]
+    mx = sum(xs) / len(xs)
+    my = sum(ys) / len(ys)
+    den = sum((x - mx) ** 2 for x in xs)
+    if den <= 0:
+        return None
+    return sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / den
+
+
 def profile_season(db: Path) -> dict:
     con = sqlite3.connect(db)
     events = [e for (e,) in con.execute(
         "SELECT event FROM sessions WHERE session_code='r2' ORDER BY round")]
     acc: dict[str, dict] = defaultdict(lambda: defaultdict(list))
     meta: dict[str, dict] = {}
+    track_detail: dict[str, dict] = defaultdict(dict)   # driver -> event -> metrics
 
     for event in events:
         try:
@@ -50,6 +65,11 @@ def profile_season(db: Path) -> dict:
         except KeyError:
             continue
         sc = slow_laps(laps)
+        sectors: dict[int, dict[int, tuple]] = defaultdict(dict)
+        for car, lap, s1, s2, s3, v1, v2, v3 in con.execute(
+                "SELECT car, lap, s1, s2, s3, v1, v2, v3 FROM sectors "
+                "WHERE session_id=?", (sid,)):
+            sectors[car][lap] = (s1, s2, s3, v1, v2, v3)
         n_laps = max(max(cl) for cl in laps.values())
         drivers = {car: (drv, team) for car, drv, team in con.execute(
             "SELECT car, driver, team FROM drivers WHERE session_id=?", (sid,))}
@@ -62,14 +82,35 @@ def profile_season(db: Path) -> dict:
         # field clean median
         all_clean = []
         per_car_clean: dict[int, list[float]] = {}
+        clean_lapset: dict[int, set[int]] = {}
         for car, cl in laps.items():
             outs = {s + 1 for s in stops.get(car, [])}
             v = _clean_laps(cl, sc, outs)
             per_car_clean[car] = v
+            clean_lapset[car] = {lap for lap, r in cl.items()
+                                 if not r["pit"] and lap != 1
+                                 and lap not in sc and lap not in outs}
             all_clean += v
         if len(all_clean) < 50:
             continue
         field_med = statistics.median(all_clean)
+
+        # field sector/speed medians over clean laps (indexes 0-2 times, 3-5 speeds)
+        field_sec: list[list[float]] = [[], [], [], [], [], []]
+        car_sec: dict[int, list[list[float]]] = {}
+        for car, secs in sectors.items():
+            mine: list[list[float]] = [[], [], [], [], [], []]
+            for lap in clean_lapset.get(car, ()):
+                row = secs.get(lap)
+                if not row:
+                    continue
+                for i, v in enumerate(row):
+                    if v is not None:
+                        mine[i].append(v)
+                        field_sec[i].append(v)
+            car_sec[car] = mine
+        field_sec_med = [statistics.median(v) if len(v) >= 30 else None
+                         for v in field_sec]
 
         # per-stint deg fits for this race
         fit = fit_race(laps, stops, sc)
@@ -102,6 +143,39 @@ def profile_season(db: Path) -> dict:
             acc[drv]["mad"].append(statistics.median(
                 abs(t - own_med) for t in clean))
             acc[drv]["races"].append(event)
+
+            # --- track-section detail: sector/speed deltas + sector deg ----- #
+            mine = car_sec.get(car)
+            if mine and all(f is not None for f in field_sec_med):
+                d = {}
+                for i, key in enumerate(("s1", "s2", "s3", "v1", "v2", "v3")):
+                    if len(mine[i]) >= 5:
+                        d[key] = round(statistics.median(mine[i])
+                                       - field_sec_med[i], 3)
+                # sector deg: slope of each sector time vs tyre age, per stint,
+                # driver median across stints
+                slopes: dict[int, list[float]] = defaultdict(list)
+                bounds = [0] + (stops.get(car) or [])
+                for s_i, start in enumerate(bounds):
+                    end = bounds[s_i + 1] if s_i + 1 < len(bounds) else 10 ** 9
+                    for sec_i in range(3):
+                        pts = [(lap - start, sectors[car][lap][sec_i])
+                               for lap in clean_lapset.get(car, ())
+                               if start < lap <= end and lap in sectors[car]
+                               and sectors[car][lap][sec_i] is not None]
+                        sl = _slope(pts)
+                        if sl is not None and abs(sl) < 0.5:
+                            slopes[sec_i].append(sl)
+                for sec_i in range(3):
+                    if slopes.get(sec_i):
+                        d[f"deg{sec_i + 1}"] = round(
+                            statistics.median(slopes[sec_i]), 4)
+                        acc[drv][f"secdeg{sec_i + 1}"].append(d[f"deg{sec_i + 1}"])
+                if d:
+                    track_detail[drv][event] = d
+                    for key in ("s1", "s2", "s3", "v1", "v2", "v3"):
+                        if key in d:
+                            acc[drv]["sd_" + key].append(d[key])
             for d in deg_by_car.get(car, []):
                 acc[drv]["deg"].append(d)
             if ev_med is not None and durs.get(team):
@@ -160,6 +234,16 @@ def profile_season(db: Path) -> dict:
             "outlap": round(statistics.median(a["outlap"]), 2) if a["outlap"] else None,
             "campos": TEAM_PATTERN.lower() in meta[drv]["team"].lower(),
         }
+        # season sector medians (deltas vs field + sector deg)
+        season = {}
+        for key in ("s1", "s2", "s3", "v1", "v2", "v3"):
+            if a["sd_" + key]:
+                season[key] = round(statistics.median(a["sd_" + key]), 3)
+        for i in (1, 2, 3):
+            if a[f"secdeg{i}"]:
+                season[f"deg{i}"] = round(statistics.median(a[f"secdeg{i}"]), 4)
+        p["season_sectors"] = season
+        p["tracks"] = track_detail.get(drv, {})
         profiles[drv] = p
     return profiles
 
@@ -213,6 +297,19 @@ svg .dl{font-weight:600;font-size:11px}
 <div class="note">Left = faster underlying race pace; down = gentler on tyres.
 Bottom-left corner is where championships come from. <span style="color:var(--s1)">●</span> Campos ·
 <span style="color:#898781">●</span> rivals — hover any dot.</div>
+</div>
+
+<div class="panel">
+<h2>Track sections — where each driver gains &amp; loses
+<select id="evsel" style="margin-left:10px;background:var(--surface);color:var(--ink);
+border:1px solid var(--ring);border-radius:6px;padding:3px 8px;font:inherit;font-size:12px"></select></h2>
+<div style="overflow-x:auto"><table id="heat"><thead></thead><tbody></tbody></table></div>
+<div class="note"><span style="background:rgba(57,135,229,.45);padding:0 6px;border-radius:3px">blue</span>
+= advantage vs field median, <span style="background:rgba(230,103,103,.45);padding:0 6px;border-radius:3px">red</span>
+= deficit (values always shown). S1–S3 = sector time delta (s); V1–V3 = sector-end speed-trap
+delta (km/h, higher = better); Deg S1–S3 = how fast that sector falls off with tyre age (s/lap —
+shows WHERE the deg bites: braking/traction sectors go first when the rear goes).
+Season = median across events; sample sizes are small early season.</div>
 </div>
 
 <div class="panel">
@@ -289,6 +386,42 @@ $("map").addEventListener("mousemove",e=>{
   t.innerHTML=`<b>${r.__name}</b> · ${r.team}<br>pace ${r.pace_delta>0?"+":""}${r.pace_delta.toFixed(3)} s/lap · deg ${r.deg?.toFixed(3)} s/lap<br>stops lap ~${r.stop_lap??"?"} · UC ${r.uc_win_pct??"-"}% of ${r.uc_att}`;
 });
 $("map").addEventListener("mouseleave",()=>$("tip").style.display="none");
+// ---------------- track-section heatmap ----------------
+const EVENTS=[];
+for(const r of rows)for(const e in (r.tracks||{}))if(!EVENTS.includes(e))EVENTS.push(e);
+const sel=$("evsel");
+sel.innerHTML=`<option value="season">Season (median)</option>`+
+  EVENTS.map(e=>`<option value="${e}">${e.replace(/-/g," ")}</option>`).join("");
+const HCOLS=[["s1","S1 &Delta;s",.35,-1],["s2","S2 &Delta;s",.35,-1],["s3","S3 &Delta;s",.35,-1],
+["v1","V1 &Delta;km/h",5,1],["v2","V2 &Delta;km/h",5,1],["v3","V3 &Delta;km/h",5,1],
+["deg1","Deg S1",.05,-1],["deg2","Deg S2",.05,-1],["deg3","Deg S3",.05,-1]];
+function drawHeat(){
+  const ev=sel.value;
+  const get=r=>ev==="season"?(r.season_sectors||{}):((r.tracks||{})[ev]||{});
+  const hr=rows.filter(r=>Object.keys(get(r)).length)
+    .sort((a,b)=>a.pace_delta-b.pace_delta);
+  $("heat").querySelector("thead").innerHTML=
+    `<tr><th style="text-align:left">Driver</th>`+
+    HCOLS.map(c=>`<th>${c[1]}</th>`).join("")+`</tr>`;
+  const tb=$("heat").querySelector("tbody");tb.innerHTML="";
+  for(const r of hr){
+    const d=get(r);
+    const tr=document.createElement("tr");
+    if(r.campos)tr.className="campos";
+    let h=`<td>${r.__name}</td>`;
+    for(const [k,_,scale,pol] of HCOLS){
+      const v=d[k];
+      if(v==null){h+=`<td>–</td>`;continue}
+      const adv=v*pol;              // pol: -1 lower-is-better, +1 higher-is-better
+      const a=Math.min(1,Math.abs(v)/scale)*.5;
+      const bg=adv>0?`rgba(57,135,229,${a})`:`rgba(230,103,103,${a})`;
+      h+=`<td style="background:${bg}">${k.startsWith("deg")?v.toFixed(3):(v>0?"+":"")+v.toFixed(k.startsWith("v")?1:2)}</td>`;
+    }
+    tr.innerHTML=h;
+    tb.appendChild(tr);
+  }
+}
+sel.onchange=drawHeat;
 // ---------------- table ----------------
 let sortK="pace_delta",asc=true;
 function drawTable(){

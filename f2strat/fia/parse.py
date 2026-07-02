@@ -174,6 +174,107 @@ def parse_pitstop_summary(pdf: Path) -> list[dict]:
 # --------------------------------------------------------------------------- #
 
 # driver names print as "First SURNAME", optionally starred ("Alexander DUNNE *")
+# --------------------------------------------------------------------------- #
+# sector analysis (multi-column layout -> word geometry, not text flow)
+# --------------------------------------------------------------------------- #
+
+def parse_sector_analysis(pdf: Path) -> list[dict]:
+    """-> [{car, driver, lap, s1,s2,s3, v1,v2,v3, laptime_s}].
+
+    Layout (verified 2025+2026): one driver per page, header "<car> First SURNAME";
+    two half-columns of rows; each half has its own header line
+    "LAP TIME KM/H TIME KM/H TIME KM/H TIME" whose word x-positions anchor the
+    8 data columns. Lap 1 has no S1 time and prints TIME OF DAY instead of the
+    lap time. KM/H columns are the sector-end speed traps.
+    """
+    doc = fitz.open(pdf)
+    rows: list[dict] = []
+    hdr_name = re.compile(r"^[A-Z][A-Za-z'\-]+$")
+
+    for page in doc:
+        words = page.get_text("words")
+        # --- driver header(s): INT then FirstName... then SURNAME on one line
+        headers = []
+        by_line: dict[int, list] = {}
+        for w in words:
+            by_line.setdefault(round(w[1] / 4), []).append(w)
+        for line in by_line.values():
+            line = sorted(line, key=lambda w: w[0])
+            # a line may hold TWO headers (2025 docs: two drivers side by side);
+            # each header = digit word + name words up to the next digit word
+            i = 0
+            while i < len(line) - 2:
+                if line[i][4].isdigit() and hdr_name.match(line[i + 1][4]):
+                    j = i + 1
+                    name_words = []
+                    while j < len(line) and not line[j][4].isdigit():
+                        name_words.append(line[j][4])
+                        j += 1
+                    if len(name_words) >= 2 and any(
+                            t.isupper() and len(t) >= 2 for t in name_words):
+                        headers.append((line[i][1], line[i][0],
+                                        int(line[i][4]), " ".join(name_words)))
+                        i = j
+                        continue
+                i += 1
+        if not headers:
+            continue
+        headers.sort()
+
+        # --- half-column anchors: each 'LAP' header word + its TIME/KM/H row.
+        # A LAP column belongs to the RIGHTMOST header left of it in the band
+        # above (handles both one-driver-two-halves and two-drivers-per-page).
+        lap_hdrs = sorted([w for w in words if w[4] == "LAP"], key=lambda w: (w[1], w[0]))
+        for lh in lap_hdrs:
+            cands = [(x_h, y_h, car, name) for (y_h, x_h, car, name) in headers
+                     if y_h < lh[1] < y_h + 60 and x_h <= lh[0] + 20]
+            if not cands:
+                continue
+            x_h, y_h, car, name = max(cands)
+            y_end = min((y2 for (y2, _, _, _) in headers if y2 > y_h + 10),
+                        default=1e9)
+            if True:
+                # column anchors: header words right of this LAP on the same line
+                same = sorted([w for w in words
+                               if abs(w[1] - lh[1]) < 3 and w[0] >= lh[0]],
+                              key=lambda w: w[0])
+                anchors = [w[0] + (w[2] - w[0]) / 2 for w in same[:8]]
+                if len(anchors) < 8:
+                    continue
+                x_lo, x_hi = lh[0] - 12, anchors[-1] + 30
+                # data rows below the header, within this half, above next block
+                data: dict[int, dict[int, str]] = {}
+                for w in words:
+                    if not (lh[1] + 5 < w[1] < y_end - 10):
+                        continue
+                    if not (x_lo <= w[0] < x_hi):
+                        continue
+                    ci = min(range(8), key=lambda i: abs(
+                        (w[0] + (w[2] - w[0]) / 2) - anchors[i]))
+                    data.setdefault(round(w[1]), {})[ci] = w[4]
+                for y in sorted(data):
+                    r = data[y]
+                    if 0 not in r or not r[0].isdigit():
+                        continue
+                    lap = int(r[0])
+
+                    def sec(i):
+                        v = r.get(i)
+                        try:
+                            return float(v) if v and ":" not in v else None
+                        except ValueError:
+                            return None
+
+                    lt = r.get(7)
+                    laptime = _t2s(lt) if lt and TIME_RE.match(lt) else None
+                    rows.append({"car": car, "driver": name, "lap": lap,
+                                 "s1": sec(1), "v1": sec(2), "s2": sec(3),
+                                 "v2": sec(4), "s3": sec(5), "v3": sec(6),
+                                 "laptime_s": laptime})
+    doc.close()
+    return rows
+
+
 _NAME_RE = re.compile(r"^(?=.*\b[A-Z]{2,}\b)(?=.*[a-z])[A-Za-z'\-\. *]+$")
 _SECTION_STOPS = ("NOT CLASSIFIED", "FASTEST LAP", "POLE POSITION",
                   "PENALTIES", "OVERALL FASTEST LAP")

@@ -16,7 +16,7 @@ import sqlite3
 from pathlib import Path
 
 from f2strat.fia.parse import (parse_classification, parse_history_chart,
-                               parse_pitstop_summary)
+                               parse_pitstop_summary, parse_sector_analysis)
 
 FN_RE = re.compile(
     r"^(?P<year>\d{4})_(?P<rnd>\d+)_(?P<country>[a-z]+)_f2_(?P<sess>[pqr]\d)_timing_"
@@ -41,6 +41,10 @@ CREATE TABLE IF NOT EXISTS laps(
 CREATE TABLE IF NOT EXISTS pitstops(
   session_id INT, car INT, lap INT, stop INT, duration_s REAL, tod TEXT,
   UNIQUE(session_id, car, stop));
+CREATE TABLE IF NOT EXISTS sectors(
+  session_id INT, car INT, lap INT,
+  s1 REAL, s2 REAL, s3 REAL, v1 REAL, v2 REAL, v3 REAL, laptime_s REAL,
+  UNIQUE(session_id, car, lap));
 """
 
 
@@ -100,6 +104,15 @@ def build(pdf_root: Path, db_path: Path, year: int) -> None:
                         (sid, car)).fetchone()[0]
                     con.execute("INSERT OR IGNORE INTO pitstops VALUES(?,?,?,?,?,?)",
                                 (sid, car, lap, stop_n, None, None))
+
+            sect = next((p for (s, d), p in docs.items()
+                         if s == sess and d.endswith("sectoranalysis")), None)
+            if sect:
+                for r in parse_sector_analysis(sect):
+                    con.execute(
+                        "INSERT OR REPLACE INTO sectors VALUES(?,?,?,?,?,?,?,?,?,?)",
+                        (sid, r["car"], r["lap"], r["s1"], r["s2"], r["s3"],
+                         r["v1"], r["v2"], r["v3"], r["laptime_s"]))
 
             cls = next((p for (s, d), p in docs.items()
                         if s == sess and "classification" in d), None)
