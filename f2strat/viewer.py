@@ -1,0 +1,324 @@
+"""Generate a self-contained HTML race-replay viewer (double-click to open).
+
+Replays a Feature race from the lap DB like a live pit-wall screen: timing
+tower (pos/gap/interval/last/pits), track-status banner, rolling pit-window
+advice (same logic as the live loop: priors -> online deg), and a progressive
+gap-to-leader chart. All data is embedded — no server, no dependencies.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from pathlib import Path
+
+from f2strat.models.fit import load_session, slow_laps
+from f2strat.sim.replay import LiveView, _track_priors, advise_window
+from f2strat.sim.race import MIN_LAPS_BEFORE_STOP
+
+
+def build_payload(db: Path, event: str, prior_db: Path | None) -> dict:
+    con = sqlite3.connect(db)
+    sid, laps, stops = load_session(con, event, "r2")
+    year, circuit = con.execute(
+        "SELECT year, event FROM sessions WHERE id=?", (sid,)).fetchone()
+    drivers = {car: {"name": name, "team": team} for car, name, team in con.execute(
+        "SELECT car, driver, team FROM drivers WHERE session_id=?", (sid,))}
+    con.close()
+
+    n_laps = max(max(cl) for cl in laps.values())
+    sc = slow_laps(laps)
+    prior_deg, pit_loss = _track_priors(event, prior_db)
+
+    # cumulative times -> gap-to-leader series (leader = min cum at that lap count)
+    cum: dict[int, list] = {}
+    for car, cl in laps.items():
+        run, out = 0.0, []
+        for lap in range(1, n_laps + 1):
+            if lap in cl:
+                run += cl[lap]["t"]
+                out.append(round(run, 3))
+            else:
+                out.append(None)
+        cum[car] = out
+    lead = [min((c[i] for c in cum.values() if c[i] is not None), default=None)
+            for i in range(n_laps)]
+    gaps = {car: [round(c[i] - lead[i], 3) if c[i] is not None and lead[i] is not None
+                  else None for i in range(n_laps)] for car, c in cum.items()}
+
+    # per-lap frames: standings + advice (advice via the live view, data <= N)
+    view = LiveView(laps, stops)
+    frames = []
+    base = None
+    import statistics
+    for N in range(1, n_laps + 1):
+        view.advance()
+        if base is None and N >= 4:
+            greens = [r["t"] for c in view.cars()
+                      for lap, r in view.car_laps(c).items()
+                      if 2 <= lap <= N and not r["pit"] and lap not in sc]
+            if len(greens) >= 10:
+                base = statistics.median(greens) - 0.10 * N
+        advice = None
+        if base is not None and N < n_laps - 2:
+            w = advise_window(view, n_laps, pit_loss, base, prior_deg)
+            if w:
+                advice = list(w)
+
+        on_lap, behind = [], []
+        for car, cl in laps.items():
+            if N in cl:
+                on_lap.append((cl[N]["pos"], car))
+            else:
+                done = [l for l in cl if l <= N]
+                if done and max(done) >= N - 2:
+                    behind.append((-max(done), car))
+        rows = []
+        for pos, car in sorted(on_lap):
+            r = laps[car][N]
+            rows.append({
+                "car": car, "pos": pos,
+                "gap": r["gap_text"] or ("LEADER" if pos == 1 else ""),
+                "last": r["t"], "pit": r["pit"],
+                "stops": len([l for l in stops.get(car, []) if l <= N]),
+            })
+        for _, car in sorted(behind):
+            done = max(l for l in laps[car] if l <= N)
+            rows.append({"car": car, "pos": len(rows) + 1,
+                         "gap": f"+{N - done} LAP", "last": laps[car][done]["t"],
+                         "pit": 0,
+                         "stops": len([l for l in stops.get(car, []) if l <= N])})
+        unstopped = [r["car"] for r in rows if r["stops"] == 0]
+        frames.append({
+            "lap": N, "sc": N in sc, "advice": advice,
+            "scAlert": bool(N in sc and N > MIN_LAPS_BEFORE_STOP and unstopped),
+            "rows": rows,
+        })
+
+    final = frames[-1]["rows"]
+    top5 = [r["car"] for r in final[:5]]
+    return {
+        "event": event, "year": year, "nLaps": n_laps,
+        "priorDeg": prior_deg, "pitLoss": pit_loss,
+        "drivers": {str(k): v for k, v in drivers.items()},
+        "gaps": {str(k): v for k, v in gaps.items()},
+        "frames": frames, "defaultHighlight": top5,
+        "stops": {str(k): v for k, v in stops.items()},
+    }
+
+
+def render_html(payload: dict) -> str:
+    data = json.dumps(payload, separators=(",", ":"))
+    title = f"F2 {payload['event']} {payload['year']} — Feature race replay"
+    return HTML_TEMPLATE.replace("__TITLE__", title).replace("__DATA__", data)
+
+
+HTML_TEMPLATE = r"""<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>__TITLE__</title>
+<style>
+:root{
+  --page:#0d0d0d; --surface:#1a1a19; --ink:#ffffff; --ink2:#c3c2b7;
+  --muted:#898781; --grid:#2c2c2a; --axis:#383835;
+  --s1:#3987e5; --s2:#199e70; --s3:#c98500; --s4:#9085e9; --s5:#e66767;
+  --warn:#fab219; --good:#0ca30c; --ring:rgba(255,255,255,.10);
+}
+*{box-sizing:border-box;margin:0}
+body{background:var(--page);color:var(--ink);
+  font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;padding:16px}
+h1{font-size:17px;font-weight:600;margin-bottom:2px}
+.sub{color:var(--muted);font-size:12px;margin-bottom:12px}
+.wrap{display:grid;grid-template-columns:minmax(330px,380px) 1fr;gap:14px;max-width:1280px;margin:0 auto}
+.panel{background:var(--surface);border:1px solid var(--ring);border-radius:10px;padding:12px}
+.controls{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:12px}
+button,select{background:var(--surface);color:var(--ink);border:1px solid var(--ring);
+  border-radius:7px;padding:6px 14px;font:inherit;cursor:pointer}
+button:hover{border-color:var(--muted)}
+input[type=range]{flex:1;min-width:160px;accent-color:var(--s1)}
+.lapbig{font-size:20px;font-weight:600;min-width:110px;font-variant-numeric:tabular-nums}
+.status{padding:3px 12px;border-radius:6px;font-weight:700;font-size:12px;letter-spacing:.06em}
+.status.green{background:rgba(12,163,12,.15);color:var(--good)}
+.status.sc{background:rgba(250,178,25,.16);color:var(--warn)}
+.advice{font-size:12.5px;color:var(--ink2);margin-top:8px;border-top:1px solid var(--grid);padding-top:8px}
+.advice b{color:var(--ink)}
+.alert{color:var(--warn);font-weight:600}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+th{color:var(--muted);font-size:10.5px;text-transform:uppercase;letter-spacing:.07em;
+  text-align:left;padding:3px 6px;border-bottom:1px solid var(--axis)}
+td{padding:2.5px 6px;border-bottom:1px solid var(--grid);font-size:12.8px;white-space:nowrap}
+tr.hl td:first-child{border-left:3px solid var(--hlc)}
+tr{cursor:pointer} tr:hover td{background:rgba(255,255,255,.03)}
+.chip{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:6px;vertical-align:1px}
+.pit{color:var(--warn);font-weight:700;font-size:10.5px}
+.num{color:var(--muted)}
+svg text{font:11px system-ui,-apple-system,"Segoe UI",sans-serif;fill:var(--muted)}
+svg .dl{font-weight:600;font-size:11.5px}
+.legendnote{color:var(--muted);font-size:11.5px;margin-top:6px}
+#tip{position:fixed;pointer-events:none;background:#242423;border:1px solid var(--ring);
+  border-radius:7px;padding:6px 9px;font-size:12px;display:none;z-index:9;color:var(--ink2)}
+#tip b{color:var(--ink)}
+@media(max-width:900px){.wrap{grid-template-columns:1fr}}
+</style></head><body>
+<h1 id="title"></h1>
+<div class="sub" id="subtitle"></div>
+<div class="controls panel">
+  <button id="play">&#9654; Play</button>
+  <select id="speed"><option value="900">1&times;</option><option value="450" selected>2&times;</option>
+  <option value="220">4&times;</option><option value="80">10&times;</option></select>
+  <input type="range" id="lap" min="1" value="1">
+  <span class="lapbig" id="lapLabel"></span>
+  <span class="status green" id="status">GREEN</span>
+</div>
+<div class="wrap">
+  <div class="panel">
+    <table id="tower"><thead><tr>
+      <th>P</th><th>Driver</th><th>Gap</th><th>Last</th><th>Stops</th>
+    </tr></thead><tbody></tbody></table>
+    <div class="legendnote">Click a row to highlight it on the chart (up to 5).</div>
+    <div class="advice" id="advice"></div>
+  </div>
+  <div class="panel">
+    <svg id="chart" width="100%" height="560" role="img" aria-label="Gap to leader per lap"></svg>
+    <div class="legendnote">Gap to leader (s) — leader at top; SC laps shaded. Hover for values.</div>
+  </div>
+</div>
+<div id="tip"></div>
+<script>
+const D=__DATA__;
+const COLORS=["var(--s1)","var(--s2)","var(--s3)","var(--s4)","var(--s5)"];
+const RAWC=["#3987e5","#199e70","#c98500","#9085e9","#e66767"];
+let cur=1, playing=null, hl=[...D.defaultHighlight];
+const $=id=>document.getElementById(id);
+$("title").textContent=`F2 ${cap(D.event)} ${D.year} — Feature race replay`;
+$("subtitle").textContent=`${D.nLaps} laps · prior deg ${D.priorDeg[0].toFixed(2)}/${D.priorDeg[1].toFixed(2)} s/lap · pit loss ${D.pitLoss.toFixed(1)}s · data: FIA timing PDFs`;
+$("lap").max=D.nLaps;
+function cap(s){return s.replace(/(^|-)\w/g,m=>m.toUpperCase()).replace(/-/g," ")}
+function sname(car){const d=D.drivers[car];if(!d)return "#"+car;
+  const p=d.name.split(" ");return p[p.length-1]}
+function fmt(t){if(t==null)return "";const m=Math.floor(t/60),s=(t-60*m).toFixed(3);
+  return m?`${m}:${s.padStart(6,"0")}`:s}
+function frame(){return D.frames[cur-1]}
+function colorOf(car){const i=hl.indexOf(car);return i<0?null:i%COLORS.length}
+
+function drawTower(){
+  const tb=$("tower").querySelector("tbody");tb.innerHTML="";
+  for(const r of frame().rows){
+    const tr=document.createElement("tr");
+    const ci=colorOf(r.car);
+    if(ci!=null){tr.className="hl";tr.style.setProperty("--hlc",COLORS[ci]);}
+    tr.innerHTML=`<td>${r.pos}</td>
+      <td>${ci!=null?`<span class="chip" style="background:${COLORS[ci]}"></span>`:""}`+
+      `${sname(r.car)} <span class="num">#${r.car}</span>${r.pit?` <span class="pit">PIT</span>`:""}</td>
+      <td>${r.gap}</td><td>${fmt(r.last)}</td><td>${r.stops||""}</td>`;
+    tr.onclick=()=>{const i=hl.indexOf(r.car);
+      if(i>=0)hl.splice(i,1);else{if(hl.length>=5)hl.shift();hl.push(r.car);}
+      render()};
+    tb.appendChild(tr);
+  }
+}
+function drawStatus(){
+  const f=frame(),el=$("status");
+  el.textContent=f.sc?"SC / SLOW":"GREEN";
+  el.className="status "+(f.sc?"sc":"green");
+  let a="";
+  if(f.advice)a+=`Pit-window advice (free-track): <b>laps ${f.advice[0]}–${f.advice[1]}</b>`;
+  if(f.scAlert)a+=`${a?" &nbsp;·&nbsp; ":""}<span class="alert">&#9888; SC and cars yet to stop — cheap stop NOW</span>`;
+  if(cur<=6)a+=`${a?" &nbsp;·&nbsp; ":""}mandatory-stop window opens after 6 laps`;
+  $("advice").innerHTML=a||"&nbsp;";
+}
+const M={l:46,r:86,t:12,b:26};
+function drawChart(){
+  const svg=$("chart"),W=svg.clientWidth,H=+svg.getAttribute("height");
+  const iw=W-M.l-M.r, ih=H-M.t-M.b;
+  let ymax=10;
+  for(const c in D.gaps)for(let i=0;i<cur;i++){
+    const g=D.gaps[c][i];if(g!=null&&g<9000)ymax=Math.max(ymax,g);}
+  ymax=Math.min(ymax,150)*1.04;
+  const X=l=>M.l+iw*(l-1)/Math.max(1,D.nLaps-1);
+  const Y=g=>M.t+ih*Math.min(g,ymax)/ymax;
+  let s="";
+  for(const f of D.frames)if(f.sc&&f.lap<=cur)
+    s+=`<rect x="${X(Math.max(1,f.lap-.5))}" y="${M.t}" width="${X(f.lap+.5)-X(Math.max(1,f.lap-.5))}" height="${ih}" fill="#fab219" opacity="0.07"/>`;
+  for(let g=0;g<=ymax;g+=ymax>60?20:10)
+    s+=`<line x1="${M.l}" y1="${Y(g)}" x2="${M.l+iw}" y2="${Y(g)}" stroke="var(--grid)"/>`+
+       `<text x="${M.l-6}" y="${Y(g)+4}" text-anchor="end">${g}</text>`;
+  for(let l=5;l<=D.nLaps;l+=5)
+    s+=`<text x="${X(l)}" y="${H-8}" text-anchor="middle">${l}</text>`;
+  s+=`<line x1="${M.l}" y1="${M.t}" x2="${M.l}" y2="${M.t+ih}" stroke="var(--axis)"/>`;
+  const others=[],hls=[],labels=[];
+  for(const c in D.gaps)(colorOf(+c)==null?others:hls).push(c);
+  for(const grp of [others,hls])for(const c of grp){
+    const ci=colorOf(+c);
+    let d="",last=null;
+    for(let i=0;i<cur;i++){const g=D.gaps[c][i];
+      if(g==null||g>ymax*1.6){d+="M";continue}
+      d+=(d.endsWith("M")||!d?`M${X(i+1)},${Y(g)}`:`L${X(i+1)},${Y(g)}`);last=[i+1,g];}
+    d=d.replace(/M+$/,"");if(!d)continue;
+    s+=`<path d="${d}" fill="none" stroke="${ci==null?"var(--axis)":RAWC[ci]}"
+        stroke-width="${ci==null?1.2:2}" opacity="${ci==null?.55:1}"/>`;
+    if(ci!=null&&last)labels.push({x:X(last[0])+5,y:Y(last[1])+4,ci,name:sname(+c)});
+  }
+  // stagger colliding end-labels (min 13px vertical separation)
+  labels.sort((a,b)=>a.y-b.y);
+  for(let i=1;i<labels.length;i++)
+    if(labels[i].y-labels[i-1].y<13)labels[i].y=labels[i-1].y+13;
+  for(const L of labels)
+    s+=`<text class="dl" x="${L.x}" y="${L.y}" fill="${RAWC[L.ci]}">${L.name.slice(0,11)}</text>`;
+  s+=`<line x1="${X(cur)}" y1="${M.t}" x2="${X(cur)}" y2="${M.t+ih}" stroke="var(--ink2)" opacity=".35" stroke-dasharray="3 4"/>`;
+  svg.innerHTML=s;
+}
+function render(){$("lap").value=cur;
+  $("lapLabel").textContent=`LAP ${cur} / ${D.nLaps}`;
+  drawTower();drawStatus();drawChart();}
+$("lap").oninput=e=>{cur=+e.target.value;render()};
+$("play").onclick=()=>{
+  if(playing){clearInterval(playing);playing=null;$("play").innerHTML="&#9654; Play";return}
+  if(cur>=D.nLaps)cur=1;
+  $("play").innerHTML="&#10074;&#10074; Pause";
+  playing=setInterval(()=>{if(cur>=D.nLaps){clearInterval(playing);playing=null;
+    $("play").innerHTML="&#9654; Play";return}cur++;render()},+$("speed").value);
+};
+$("speed").onchange=()=>{if(playing){clearInterval(playing);playing=null;$("play").click()}};
+// hover tooltip on the chart
+$("chart").addEventListener("mousemove",e=>{
+  const svg=$("chart"),r=svg.getBoundingClientRect();
+  const iw=r.width-M.l-M.r;
+  const lap=Math.round(1+(e.clientX-r.left-M.l)/iw*(D.nLaps-1));
+  if(lap<1||lap>cur){$("tip").style.display="none";return}
+  const ymax=(()=>{let m=10;for(const c in D.gaps)for(let i=0;i<cur;i++){
+    const g=D.gaps[c][i];if(g!=null&&g<9000)m=Math.max(m,g)}return Math.min(m,150)*1.04})();
+  const ih=+svg.getAttribute("height")-M.t-M.b;
+  const gy=(e.clientY-r.top-M.t)/ih*ymax;
+  let best=null;
+  for(const c of hl){const g=D.gaps[c]?.[lap-1];
+    if(g!=null&&(best==null||Math.abs(g-gy)<Math.abs(best[1]-gy)))best=[c,g];}
+  if(!best){$("tip").style.display="none";return}
+  const t=$("tip");t.style.display="block";
+  t.style.left=(e.clientX+14)+"px";t.style.top=(e.clientY-10)+"px";
+  t.innerHTML=`<b>${sname(+best[0])}</b> · lap ${lap}<br>gap to leader ${best[1].toFixed(1)}s`;
+});
+$("chart").addEventListener("mouseleave",()=>$("tip").style.display="none");
+addEventListener("resize",drawChart);
+render();
+</script></body></html>
+"""
+
+
+def main(argv=None) -> int:
+    import argparse
+    p = argparse.ArgumentParser(prog="f2strat viewer")
+    p.add_argument("--db", type=Path, default=Path("data/f2.sqlite"))
+    p.add_argument("--prior-db", type=Path, default=None)
+    p.add_argument("--event", required=True)
+    p.add_argument("--out", type=Path, default=None)
+    args = p.parse_args(argv)
+    payload = build_payload(args.db, args.event, args.prior_db)
+    out = args.out or Path(f"replay_{args.event}_{payload['year']}.html")
+    out.write_text(render_html(payload), encoding="utf-8")
+    print(f"[viewer] wrote {out} — double-click to open")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

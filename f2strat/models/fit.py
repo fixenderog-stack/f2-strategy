@@ -51,11 +51,11 @@ def load_session(con: sqlite3.Connection, event: str, sess: str):
         raise KeyError(f"no session {event} {sess}")
     sid = sid[0]
     laps = {}
-    for car, lap, pos, laptime, pit, gap_s in con.execute(
-            "SELECT car, lap, pos, laptime_s, pit, gap_s FROM laps WHERE session_id=?",
-            (sid,)):
+    for car, lap, pos, laptime, pit, gap_s, gap_text in con.execute(
+            "SELECT car, lap, pos, laptime_s, pit, gap_s, gap_text FROM laps"
+            " WHERE session_id=?", (sid,)):
         laps.setdefault(car, {})[lap] = {"pos": pos, "t": laptime, "pit": pit,
-                                         "gap_s": gap_s}
+                                         "gap_s": gap_s, "gap_text": gap_text}
     stops = {}
     for car, lap in con.execute(
             "SELECT car, lap FROM pitstops WHERE session_id=? ORDER BY lap", (sid,)):

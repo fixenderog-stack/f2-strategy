@@ -8,6 +8,8 @@ COMMANDS = {
     "build-db": "parse downloaded PDFs into the SQLite lap DB (f2strat.fia.build_db)",
     "fit": "fit deg curves + pit loss from the lap DB (f2strat.models.fit)",
     "sim": "run the race simulator / validation (f2strat.sim.race)",
+    "replay": "lap-by-lap live-loop smoke test on a historical race (f2strat.sim.replay)",
+    "viewer": "generate a self-contained HTML race-replay viewer (f2strat.viewer)",
 }
 
 
@@ -29,6 +31,10 @@ def main() -> int:
         from f2strat.models.fit import main as run
     elif cmd == "sim":
         from f2strat.sim.race import main as run
+    elif cmd == "replay":
+        from f2strat.sim.replay import main as run
+    elif cmd == "viewer":
+        from f2strat.viewer import main as run
     else:
         print(f"unknown command: {cmd}")
         return 2
