@@ -95,8 +95,8 @@ def analyze_fp(db: Path, event: str) -> dict:
 
 def render_report(res: dict, event: str, year) -> str:
     lines = [f"# {event} {year} — Free Practice long-run analysis",
-             f"generated {dt.datetime.now():%Y-%m-%d %H:%M} · runs = >=5 "
-             f"consecutive laps within 108% of own best · deg RAW (fuel unknown)\n",
+             f"generated {dt.datetime.now():%Y-%m-%d %H:%M} · runs = >={RUN_MIN} "
+             f"consecutive laps within {RUN_BAND - 1:.0%} of own best · deg RAW (fuel unknown)\n",
              "| car | driver | laps | best | +best | long-run | +field | runs | deg raw s/lap |",
              "|---|---|---|---|---|---|---|---|---|"]
     order = sorted(res.items(),
