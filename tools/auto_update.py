@@ -117,6 +117,37 @@ def main() -> int:
         log(f"FP report rc={rc} -> site/fp-silverstone.html")
         deploy_needed = True
 
+    # per-session competitive-analysis reports, both series (idempotent: state file)
+    if changed:
+        import json as _json
+        state_f = ROOT / "logs" / "report_state.json"
+        state = {}
+        if state_f.exists():
+            try:
+                state = _json.loads(state_f.read_text())
+            except ValueError:
+                state = {}
+        probes = {("f2", "p0"): f2dir.glob("*p0*laptimes*.pdf"),
+                  ("f2", "q0"): f2dir.glob("*q0*classification*.pdf"),
+                  ("f2", "r1"): f2dir.glob("*r1*historychart*.pdf"),
+                  ("f2", "r2"): f2dir.glob("*r2*historychart*.pdf"),
+                  ("f3", "p0"): f3dir.glob("*p0*laptimes*.pdf"),
+                  ("f3", "q0"): f3dir.glob("*q0*classification*.pdf"),
+                  ("f3", "r1"): f3dir.glob("*r1*historychart*.pdf"),
+                  ("f3", "r2"): f3dir.glob("*r2*historychart*.pdf")}
+        for (series, sess), g in probes.items():
+            key = f"{series}-{sess}"
+            if list(g) and not state.get(key):
+                rc = run([sys.executable, "-m", "f2strat", "report",
+                          "--event", EVENT, "--session", sess, "--series", series,
+                          "--html", f"site/report-{series}-{EVENT}-{sess}.html"])
+                log(f"report {key} rc={rc}")
+                if rc == 0:
+                    state[key] = True
+                    deploy_needed = True
+        state_f.parent.mkdir(exist_ok=True)
+        state_f.write_text(_json.dumps(state))
+
     if changed and list(f3dir.glob("*p0*laptimes*.pdf")):
         rc = run([sys.executable, "-m", "f2strat", "fp", "--event", EVENT,
                   "--year", "2026", "--db", "data/f3_2026.sqlite",

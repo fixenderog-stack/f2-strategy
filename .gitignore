@@ -7,3 +7,4 @@ site/
 !data/*.json
 logs/
 SUNDAY_PLAN.md
+reports/

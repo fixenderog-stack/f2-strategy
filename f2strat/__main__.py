@@ -43,6 +43,8 @@ def main() -> int:
         from f2strat.sim.montecarlo import main as run
     elif cmd == "fp":
         from f2strat.fp import main as run
+    elif cmd == "report":
+        from f2strat.reports import main as run
     else:
         print(f"unknown command: {cmd}")
         return 2
