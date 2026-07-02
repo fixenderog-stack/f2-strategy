@@ -63,7 +63,8 @@ def sc_stats(dbs: list[Path]) -> dict[str, dict]:
             continue
         con = sqlite3.connect(db)
         for event, code in con.execute(
-                "SELECT event, session_code FROM sessions"):
+                "SELECT event, session_code FROM sessions "
+                "WHERE session_code IN ('r1','r2')"):  # races only, not FP
             try:
                 sid, laps, stops = load_session(con, event, code)
             except KeyError:

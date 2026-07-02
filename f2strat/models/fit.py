@@ -77,7 +77,7 @@ def slow_laps(laps: dict) -> set[int]:
     per_lap: dict[int, list[float]] = {}
     for car_laps in laps.values():
         for lap, r in car_laps.items():
-            if not r["pit"]:
+            if not r["pit"] and r["t"] is not None:
                 per_lap.setdefault(lap, []).append(r["t"])
     medians = {lap: statistics.median(ts) for lap, ts in per_lap.items() if ts}
     if not medians:
