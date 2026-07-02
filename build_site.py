@@ -75,8 +75,7 @@ def main() -> int:
             except Exception as exc:  # noqa: BLE001
                 print(f"  !! f3 {year} {event}: {exc!r} — skipped")
                 continue
-            html = render_html(payload).replace("</title>", "</title>
-" + NOINDEX)
+            html = render_html(payload).replace("</title>", "</title>\n" + NOINDEX)
             html = html.replace("</body>", DISCLAIMER + "</body>")
             name = f"f3-{year}-{event}.html"
             (SITE / name).write_text(html, encoding="utf-8")
