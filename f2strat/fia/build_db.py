@@ -1,0 +1,119 @@
+"""Build the SQLite lap database from downloaded FIA timing PDFs.
+
+Tables:
+  sessions(id, year, event, session_code, session_name)      r1=Sprint r2=Feature
+  drivers(session_id, car, driver, team)
+  laps(session_id, car, lap, pos, gap_s, gap_text, laptime_s, pit)
+  pitstops(session_id, car, lap, stop, duration_s, tod)
+
+`laps.pit` is 1 when the history chart printed PIT in the gap column (in-lap).
+"""
+
+from __future__ import annotations
+
+import re
+import sqlite3
+from pathlib import Path
+
+from f2strat.fia.parse import (parse_classification, parse_history_chart,
+                               parse_pitstop_summary)
+
+FN_RE = re.compile(
+    r"^(?P<year>\d{4})_(?P<rnd>\d+)_(?P<country>[a-z]+)_f2_(?P<sess>[pqr]\d)_timing_"
+    r"(?P<doc>[a-z]+)_v\d+\.pdf$")
+
+SESSION_NAMES = {"r1": "Sprint Race", "r2": "Feature Race",
+                 "q0": "Qualifying", "p0": "Practice"}
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS sessions(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  year INT, event TEXT, round INT, country TEXT,
+  session_code TEXT, session_name TEXT,
+  UNIQUE(year, event, session_code));
+CREATE TABLE IF NOT EXISTS drivers(
+  session_id INT, car INT, driver TEXT, team TEXT,
+  UNIQUE(session_id, car));
+CREATE TABLE IF NOT EXISTS laps(
+  session_id INT, car INT, lap INT, pos INT,
+  gap_s REAL, gap_text TEXT, laptime_s REAL, pit INT DEFAULT 0,
+  UNIQUE(session_id, car, lap));
+CREATE TABLE IF NOT EXISTS pitstops(
+  session_id INT, car INT, lap INT, stop INT, duration_s REAL, tod TEXT,
+  UNIQUE(session_id, car, stop));
+"""
+
+
+def build(pdf_root: Path, db_path: Path, year: int) -> None:
+    con = sqlite3.connect(db_path)
+    con.executescript(SCHEMA)
+    season_dir = pdf_root / str(year)
+    n_laps = 0
+    for ev_dir in sorted(season_dir.iterdir()):
+        if not ev_dir.is_dir():
+            continue
+        docs: dict[tuple, Path] = {}
+        for pdf in ev_dir.glob("*.pdf"):
+            m = FN_RE.match(pdf.name)
+            if m:
+                docs[(m["sess"], m["doc"])] = pdf
+        for sess in ("r1", "r2"):
+            hist = next((p for (s, d), p in docs.items()
+                         if s == sess and d.endswith("historychart")), None)
+            if hist is None:
+                continue
+            m = FN_RE.match(hist.name)
+            cur = con.execute(
+                "INSERT OR IGNORE INTO sessions(year,event,round,country,session_code,session_name)"
+                " VALUES(?,?,?,?,?,?)",
+                (year, ev_dir.name, int(m["rnd"]), m["country"], sess, SESSION_NAMES[sess]))
+            sid = con.execute(
+                "SELECT id FROM sessions WHERE year=? AND event=? AND session_code=?",
+                (year, ev_dir.name, sess)).fetchone()[0]
+
+            rows = parse_history_chart(hist)
+            con.executemany(
+                "INSERT OR REPLACE INTO laps VALUES(?,?,?,?,?,?,?,?)",
+                [(sid, r["car"], r["lap"], r["pos"], r["gap_s"], r["gap_text"],
+                  r["laptime_s"], 1 if r["gap_text"] == "PIT" else 0) for r in rows])
+            n_laps += len(rows)
+
+            pits = next((p for (s, d), p in docs.items()
+                         if s == sess and d.endswith("pitstopsummary")), None)
+            if pits:
+                for r in parse_pitstop_summary(pits):
+                    con.execute(
+                        "INSERT OR REPLACE INTO pitstops VALUES(?,?,?,?,?,?)",
+                        (sid, r["car"], r["lap"], r["stop"], r["duration_s"], r["tod"]))
+                    con.execute(
+                        "INSERT OR IGNORE INTO drivers VALUES(?,?,?,?)",
+                        (sid, r["car"], r["driver"], r["team"]))
+
+            cls = next((p for (s, d), p in docs.items()
+                        if s == sess and "classification" in d), None)
+            if cls:
+                for r in parse_classification(cls):
+                    con.execute("INSERT OR IGNORE INTO drivers VALUES(?,?,?,?)",
+                                (sid, r["car"], r["driver"], r["team"]))
+            print(f"[db] {ev_dir.name} {SESSION_NAMES[sess]}: "
+                  f"{len(rows)} lap rows")
+    con.commit()
+    total = con.execute("SELECT COUNT(*) FROM laps").fetchone()[0]
+    sess_n = con.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
+    print(f"[db] {db_path}: {sess_n} sessions, {total} lap rows (+{n_laps} this run)")
+    con.close()
+
+
+def main(argv=None) -> int:
+    import argparse
+    p = argparse.ArgumentParser(prog="f2strat build-db")
+    p.add_argument("--year", type=int, default=2025)
+    p.add_argument("--pdfs", type=Path, default=Path("data/pdfs"))
+    p.add_argument("--db", type=Path, default=Path("data/f2.sqlite"))
+    args = p.parse_args(argv)
+    build(args.pdfs, args.db, args.year)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
