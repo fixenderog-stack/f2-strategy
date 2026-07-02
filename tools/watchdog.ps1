@@ -8,6 +8,8 @@ New-Item -ItemType Directory -Force -Path "$root\logs" | Out-Null
 Set-Location $root
 
 Add-Content "$root\logs\watchdog_claude.log" "`n===== watchdog run $(Get-Date -Format s) ====="
-$prompt = Get-Content "$root\tools\watchdog_prompt.md" -Raw
+# PS 5.1 mangles embedded double-quotes when passing $prompt as a native arg
+# (prompt truncated at the first ") - so let claude read the file itself.
+$prompt = 'Read the file tools\watchdog_prompt.md in the current directory and follow its instructions exactly.'
 claude -p $prompt --dangerously-skip-permissions *>> "$root\logs\watchdog_claude.log"
 Add-Content "$root\logs\watchdog_claude.log" "===== end $(Get-Date -Format s) (rc=$LASTEXITCODE) ====="
