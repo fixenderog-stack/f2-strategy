@@ -22,8 +22,9 @@ SEASONS = [  # (db, prior_db, year)
     (Path("data/f2.sqlite"), None, 2025),
     (Path("data/f2_2026.sqlite"), Path("data/f2.sqlite"), 2026),
 ]
-# F3: Campos races there too — replays + rivals WITHOUT pit-strategy advice
-# (no mandatory stop in F3), see viewer advise=False
+# F3: Campos races there too — COMPETITOR ANALYSIS ONLY (founder decision):
+# rivals dashboards + FP reports; no replays, no pit-strategy layer (F3 has
+# no mandatory stop anyway)
 F3_SEASONS = [
     (Path("data/f3_2025.sqlite"), None, 2025),
     (Path("data/f3_2026.sqlite"), Path("data/f3_2025.sqlite"), 2026),
