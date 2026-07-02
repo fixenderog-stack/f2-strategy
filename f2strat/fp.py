@@ -103,10 +103,11 @@ def render_report(res: dict, event: str, year) -> str:
                    key=lambda x: x[1].get("lr_delta") if x[1].get("lr_delta")
                    is not None else 9)
     for car, v in order:
+        lr_d = "%+.3f" % v["lr_delta"] if v["lr_delta"] is not None else "-"
         lines.append(
             f"| {car} | {v['driver']} | {v['laps']} | {v['best']} "
             f"| +{v['best_delta']} | {v['longrun_pace'] or '-'} "
-            f"| {f"{v['lr_delta']:+.3f}" if v['lr_delta'] is not None else '-'} "
+            f"| {lr_d} "
             f"| {'/'.join(map(str, v['runs'])) or '-'} | {v['deg_raw'] if v['deg_raw'] is not None else '-'} |")
     return "\n".join(lines)
 
