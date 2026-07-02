@@ -59,29 +59,6 @@ def main() -> int:
             cards[year].append((event, name, payload["nLaps"], n_flags))
             print(f"[site] {name} ({payload['nLaps']} laps, {n_flags} pit-wall calls)")
 
-    # F3 replays (no pit advice) + season profiles
-    f3_cards = {2025: [], 2026: []}
-    for db, prior, year in F3_SEASONS:
-        if not db.exists():
-            continue
-        con = sqlite3.connect(db)
-        events = [e for (e,) in con.execute(
-            "SELECT event FROM sessions WHERE session_code='r2' AND year=? "
-            "ORDER BY round", (year,))]
-        con.close()
-        for event in events:
-            try:
-                payload = build_payload(db, event, prior, team=TEAM, advise=False)
-            except Exception as exc:  # noqa: BLE001
-                print(f"  !! f3 {year} {event}: {exc!r} — skipped")
-                continue
-            html = render_html(payload).replace("</title>", "</title>\n" + NOINDEX)
-            html = html.replace("</body>", DISCLAIMER + "</body>")
-            name = f"f3-{year}-{event}.html"
-            (SITE / name).write_text(html, encoding="utf-8")
-            f3_cards[year].append((event, name, payload["nLaps"], 0))
-            print(f"[site] {name} ({payload['nLaps']} laps)")
-
     # competitor-analysis dashboards
     rival_cards = []
     for db, _, year in SEASONS + [(d, p, y) for d, p, y in F3_SEASONS]:
@@ -119,14 +96,6 @@ def main() -> int:
         if cards[year]:
             sections += f"<h2>{year} race replays</h2><div class='grid'>" + "".join(
                 card(*c) for c in cards[year]) + "</div>"
-    for year in (2026, 2025):
-        if f3_cards[year]:
-            sections += (f"<h2>{year} F3 race replays</h2><div class='grid'>"
-                         + "".join(f'<a class="card" href="{n}"><div class="ev">'
-                                   f'{e.replace("-", " ").title()}</div>'
-                                   f'<div class="meta">F3 feature · {l} laps</div></a>'
-                                   for e, n, l, _ in f3_cards[year]) + "</div>")
-
     (SITE / "index.html").write_text(f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">{NOINDEX}
 <meta name="viewport" content="width=device-width, initial-scale=1">
