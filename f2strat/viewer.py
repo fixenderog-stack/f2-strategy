@@ -87,8 +87,14 @@ def build_payload(db: Path, event: str, prior_db: Path | None,
                       if 2 <= lap <= N and not r["pit"] and lap not in sc]
             if len(greens) >= 10:
                 base = statistics.median(greens) - 0.10 * N
+        # one-stop race: the window advice and SC alert are only meaningful
+        # while OUR cars still owe their mandatory stop (team-scoped when a
+        # team is configured; otherwise while anyone is yet to stop)
+        team_pending = ([c for c in tcars if not view.stops_done(c)]
+                        if tcars else None)
         advice = None
-        if base is not None and N < n_laps - 2:
+        if base is not None and N < n_laps - 2 and (team_pending is None
+                                                    or team_pending):
             w = advise_window(view, n_laps, pit_loss, base, prior_deg)
             if w:
                 advice = list(w)
@@ -117,10 +123,12 @@ def build_payload(db: Path, event: str, prior_db: Path | None,
                          "pit": 0,
                          "stops": len([l for l in stops.get(car, []) if l <= N])})
         unstopped = [r["car"] for r in rows if r["stops"] == 0]
+        alert_pool = team_pending if team_pending is not None else unstopped
         flags = advisor.evaluate(N in sc, base) if advisor else []
         frames.append({
             "lap": N, "sc": N in sc, "advice": advice,
-            "scAlert": bool(N in sc and N >= EARLIEST_STOP_LAP and unstopped),
+            "scAlert": bool(N in sc and N >= EARLIEST_STOP_LAP and alert_pool),
+            "teamPending": team_pending,
             "rows": rows,
             "flags": [{"car": f["car"], "type": f["type"], "msg": f["msg"],
                        "urgent": f["urgent"]} for f in flags],
@@ -306,8 +314,10 @@ function drawStatus(){
   el.className="status "+(f.sc?"sc":"green");
   let a="";
   if(f.advice)a+=`Pit-window advice (free-track): <b>laps ${f.advice[0]}–${f.advice[1]}</b>`;
-  if(f.scAlert)a+=`${a?" &nbsp;·&nbsp; ":""}<span class="alert">&#9888; SC and cars yet to stop — cheap stop NOW</span>`;
+  if(f.scAlert)a+=`${a?" &nbsp;·&nbsp; ":""}<span class="alert">&#9888; SC and our stop pending — cheap stop NOW</span>`;
   if(lapNo()<=6)a+=`${a?" &nbsp;·&nbsp; ":""}mandatory-stop window opens after 6 laps`;
+  if(f.teamPending&&!f.teamPending.length&&lapNo()>6)
+    a+=`${a?" &nbsp;·&nbsp; ":""}mandatory stop done for both cars — one-stop race complete`;
   $("advice").innerHTML=a||"&nbsp;";
 }
 function drawPitwall(){
