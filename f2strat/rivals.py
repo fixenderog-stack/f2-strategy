@@ -292,9 +292,11 @@ def profile_season(db: Path) -> dict:
 # dashboard page
 # --------------------------------------------------------------------------- #
 
-def render_rivals_html(profiles: dict, year: int) -> str:
+def render_rivals_html(profiles: dict, year: int, series: str = "F2") -> str:
     data = json.dumps(profiles, separators=(",", ":"))
-    return RIVALS_TEMPLATE.replace("__DATA__", data).replace("__YEAR__", str(year))
+    return (RIVALS_TEMPLATE.replace("__DATA__", data)
+            .replace("__YEAR__", f"{series} {year}".replace("F2 ", "")
+                     if series == "F2" else f"{year} ({series})"))
 
 
 RIVALS_TEMPLATE = r"""<!DOCTYPE html>

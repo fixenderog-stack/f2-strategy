@@ -117,6 +117,13 @@ def main() -> int:
         log(f"FP report rc={rc} -> site/fp-silverstone.html")
         deploy_needed = True
 
+    if changed and list(f3dir.glob("*p0*laptimes*.pdf")):
+        rc = run([sys.executable, "-m", "f2strat", "fp", "--event", EVENT,
+                  "--year", "2026", "--db", "data/f3_2026.sqlite",
+                  "--html", "site/fp-silverstone-f3.html"])
+        log(f"F3 FP report rc={rc} -> site/fp-silverstone-f3.html")
+        deploy_needed = True
+
     # --- Sunday plan the moment the real grid exists ------------------------ #
     got = find_grid()
     if got:

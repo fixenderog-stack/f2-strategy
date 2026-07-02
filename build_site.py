@@ -22,6 +22,12 @@ SEASONS = [  # (db, prior_db, year)
     (Path("data/f2.sqlite"), None, 2025),
     (Path("data/f2_2026.sqlite"), Path("data/f2.sqlite"), 2026),
 ]
+# F3: Campos races there too — replays + rivals WITHOUT pit-strategy advice
+# (no mandatory stop in F3), see viewer advise=False
+F3_SEASONS = [
+    (Path("data/f3_2025.sqlite"), None, 2025),
+    (Path("data/f3_2026.sqlite"), Path("data/f3_2025.sqlite"), 2026),
+]
 
 
 def main() -> int:
@@ -53,23 +59,50 @@ def main() -> int:
             cards[year].append((event, name, payload["nLaps"], n_flags))
             print(f"[site] {name} ({payload['nLaps']} laps, {n_flags} pit-wall calls)")
 
-    # competitor-analysis dashboards
-    rival_cards = []
-    for db, _, year in SEASONS:
+    # F3 replays (no pit advice) + season profiles
+    f3_cards = {2025: [], 2026: []}
+    for db, prior, year in F3_SEASONS:
         if not db.exists():
             continue
+        con = sqlite3.connect(db)
+        events = [e for (e,) in con.execute(
+            "SELECT event FROM sessions WHERE session_code='r2' AND year=? "
+            "ORDER BY round", (year,))]
+        con.close()
+        for event in events:
+            try:
+                payload = build_payload(db, event, prior, team=TEAM, advise=False)
+            except Exception as exc:  # noqa: BLE001
+                print(f"  !! f3 {year} {event}: {exc!r} — skipped")
+                continue
+            html = render_html(payload).replace("</title>", "</title>
+" + NOINDEX)
+            html = html.replace("</body>", DISCLAIMER + "</body>")
+            name = f"f3-{year}-{event}.html"
+            (SITE / name).write_text(html, encoding="utf-8")
+            f3_cards[year].append((event, name, payload["nLaps"], 0))
+            print(f"[site] {name} ({payload['nLaps']} laps)")
+
+    # competitor-analysis dashboards
+    rival_cards = []
+    for db, _, year in SEASONS + [(d, p, y) for d, p, y in F3_SEASONS]:
+        if not db.exists():
+            continue
+        is_f3 = "f3" in str(db)
         profiles = profile_season(db)
         if not profiles:
             continue
-        name = f"rivals-{year}.html"
-        html = render_rivals_html(profiles, year).replace(
+        name = f"rivals-f3-{year}.html" if is_f3 else f"rivals-{year}.html"
+        html = render_rivals_html(profiles, year,
+                                  "F3" if is_f3 else "F2").replace(
             "</title>", "</title>\n" + NOINDEX).replace(
             "</body>", DISCLAIMER + "</body>")
         (SITE / name).write_text(html, encoding="utf-8")
+        label = f"{year} F3 grid analysis" if is_f3 else f"{year} grid analysis"
         rival_cards.append(
-            f'<a class="card" href="{name}"><div class="ev">{year} grid analysis</div>'
-            f'<div class="meta">{len(profiles)} drivers · pace / deg / stop habits / '
-            f'undercut record / crew speed</div></a>')
+            f'<a class="card" href="{name}"><div class="ev">{label}</div>'
+            f'<div class="meta">{len(profiles)} drivers · pace / deg / sectors / '
+            f'speed traps</div></a>')
         print(f"[site] {name} ({len(profiles)} drivers)")
 
     def card(ev, name, laps, flags):
@@ -87,6 +120,13 @@ def main() -> int:
         if cards[year]:
             sections += f"<h2>{year} race replays</h2><div class='grid'>" + "".join(
                 card(*c) for c in cards[year]) + "</div>"
+    for year in (2026, 2025):
+        if f3_cards[year]:
+            sections += (f"<h2>{year} F3 race replays</h2><div class='grid'>"
+                         + "".join(f'<a class="card" href="{n}"><div class="ev">'
+                                   f'{e.replace("-", " ").title()}</div>'
+                                   f'<div class="meta">F3 feature · {l} laps</div></a>'
+                                   for e, n, l, _ in f3_cards[year]) + "</div>")
 
     (SITE / "index.html").write_text(f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">{NOINDEX}

@@ -20,7 +20,10 @@ from f2strat.sim.race import EARLIEST_STOP_LAP
 def build_payload(db: Path, event: str, prior_db: Path | None,
                   team: str | None = None,
                   profiles: dict[str, dict] | None = None,
-                  sc_risk_all: dict | None = None) -> dict:
+                  sc_risk_all: dict | None = None,
+                  advise: bool = True) -> dict:
+    # advise=False: series without a mandatory stop (F3) — team tags and
+    # highlighting stay, but pit-window advice/flags would be meaningless
     con = sqlite3.connect(db)
     sid, laps, stops = load_session(con, event, "r2")
     year, circuit = con.execute(
@@ -64,7 +67,7 @@ def build_payload(db: Path, event: str, prior_db: Path | None,
     # per-lap frames: standings + advice (advice via the live view, data <= N)
     view = LiveView(laps, stops)
     advisor = None
-    if tcars:
+    if tcars and advise:
         from f2strat.models.scrisk import canon, sc_stats
         from f2strat.strategy import TeamAdvisor
         if profiles is None:
@@ -93,9 +96,11 @@ def build_payload(db: Path, event: str, prior_db: Path | None,
         team_pending = ([c for c in tcars if not view.stops_done(c)
                          and view.car_laps(c) and max(view.car_laps(c)) >= N - 1]
                         if tcars else None)   # pending AND still running
+        if not advise:
+            team_pending = []
         advice = None
-        if base is not None and N < n_laps - 2 and (team_pending is None
-                                                    or team_pending):
+        if advise and base is not None and N < n_laps - 2 and (
+                team_pending is None or team_pending):
             w = advise_window(view, n_laps, pit_loss, base, prior_deg)
             if w:
                 advice = list(w)
@@ -140,6 +145,7 @@ def build_payload(db: Path, event: str, prior_db: Path | None,
     highlight = tcars + [c for c in top5 if c not in tcars]
     return {
         "event": event, "year": year, "nLaps": n_laps,
+        "series": "F3" if "f3" in str(db).lower() else "F2",
         "tyres": ({"prime": tyres["prime"], "option": tyres["option"]}
                   if tyres else None),
         "leadCum": [round(x, 3) if x is not None else None for x in lead],
@@ -154,7 +160,8 @@ def build_payload(db: Path, event: str, prior_db: Path | None,
 
 def render_html(payload: dict) -> str:
     data = json.dumps(payload, separators=(",", ":"))
-    title = f"F2 {payload['event']} {payload['year']} — Feature race replay"
+    title = (f"{payload.get('series', 'F2')} {payload['event']} "
+             f"{payload['year']} — Feature race replay")
     return HTML_TEMPLATE.replace("__TITLE__", title).replace("__DATA__", data)
 
 
@@ -253,7 +260,7 @@ const RAWC=["#3987e5","#199e70","#c98500","#9085e9","#e66767"];
 // between lap boundaries so the race re-runs continuously, not in lap steps.
 let pos=1, playing=false, lastTs=null, towerTs=0, hl=[...D.defaultHighlight];
 const $=id=>document.getElementById(id);
-$("title").textContent=`F2 ${cap(D.event)} ${D.year} — Feature race replay`;
+$("title").textContent=`${D.series||"F2"} ${cap(D.event)} ${D.year} — Feature race replay`;
 $("subtitle").textContent=`${D.nLaps} laps${D.tyres?` · Pirelli ${D.tyres.prime}/${D.tyres.option}`:""} · prior deg ${D.priorDeg[0].toFixed(2)}/${D.priorDeg[1].toFixed(2)} s/lap · pit loss ${D.pitLoss.toFixed(1)}s · data: FIA timing PDFs`;
 $("lap").max=D.nLaps;
 function cap(s){return s.replace(/(^|-)\w/g,m=>m.toUpperCase()).replace(/-/g," ")}
