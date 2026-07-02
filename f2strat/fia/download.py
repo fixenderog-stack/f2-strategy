@@ -20,6 +20,7 @@ from pathlib import Path
 import requests
 
 BASE = "https://www.fia.com"
+CHAMPIONSHIP = {"f2": "formula-2-championship", "f3": "fia-formula-3-championship"}
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) f2strat/0.1"}
 
 # Verified live 2026-07-02 (HTTP 200 on eventtiming-information).
@@ -35,30 +36,41 @@ EVENTS = {
     ],
 }
 
-PDF_RE = re.compile(r'href="(/sites/default/files/[^"]*_f2_[^"]*timing[^"]*\.pdf)"')
+def pdf_re(series: str):
+    return re.compile(r'href="(/sites/default/files/[^"]*_' + series + r'_[^"]*timing[^"]*\.pdf)"')
 
 
-def event_page(year: int, slug: str) -> str:
-    return f"{BASE}/events/formula-2-championship/season-{year}/{slug}/eventtiming-information"
+def event_page(year: int, slug: str, series: str = "f2") -> str:
+    return (f"{BASE}/events/{CHAMPIONSHIP[series]}/season-{year}/{slug}"
+            "/eventtiming-information")
 
 
-def discover_event(year: int, slug: str, session: requests.Session) -> list[str]:
-    """Return the f2 timing PDF paths listed on an event page ([] if page missing)."""
-    r = session.get(event_page(year, slug), headers=UA, timeout=30)
+def discover_event(year: int, slug: str, session: requests.Session,
+                   series: str = "f2") -> list[str]:
+    """Return the timing PDF paths listed on an event page ([] if missing)."""
+    r = session.get(event_page(year, slug, series), headers=UA, timeout=30)
     if r.status_code == 404:
         return []
     r.raise_for_status()
-    return sorted(set(PDF_RE.findall(r.text)))
+    return sorted(set(pdf_re(series).findall(r.text)))
+
+
+F3_EVENTS = {  # probed 2026-07-02
+    2025: ["sakhir", "imola", "monte-carlo", "barcelona", "spielberg",
+           "silverstone", "spa-francorchamps", "budapest", "monza"],
+    2026: ["melbourne", "monaco", "spielberg", "silverstone"],
+}
 
 
 def download(year: int, out_root: Path, slugs: list[str] | None = None,
-             delay: float = 0.4) -> dict:
-    """Download every listed f2 timing PDF for the season. Returns a manifest."""
+             delay: float = 0.4, series: str = "f2") -> dict:
+    """Download every listed timing PDF for the season. Returns a manifest."""
     session = requests.Session()
     manifest = {"year": year, "fetched_at": time.strftime("%Y-%m-%d %H:%M:%SZ", time.gmtime()),
                 "events": {}}
-    for slug in slugs or EVENTS.get(year, []):
-        paths = discover_event(year, slug, session)
+    default = (EVENTS if series == "f2" else F3_EVENTS).get(year, [])
+    for slug in slugs or default:
+        paths = discover_event(year, slug, session, series)
         ev_dir = out_root / str(year) / slug
         files = []
         for p in paths:
@@ -87,8 +99,9 @@ def main(argv=None) -> int:
     p.add_argument("--year", type=int, default=2025)
     p.add_argument("--out", type=Path, default=Path("data/pdfs"))
     p.add_argument("--events", nargs="*", help="subset of event slugs")
+    p.add_argument("--series", default="f2", choices=["f2", "f3"])
     args = p.parse_args(argv)
-    download(args.year, args.out, args.events)
+    download(args.year, args.out, args.events, series=args.series)
     return 0
 
 

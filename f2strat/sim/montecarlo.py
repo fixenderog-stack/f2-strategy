@@ -36,10 +36,27 @@ from f2strat.sim.race import EARLIEST_STOP_LAP, OUTLAP_PENALTY
 from f2strat.sim.replay import _track_priors
 
 FUEL = -0.09
-OT_THRESH = 0.8      # s/lap pace edge needed to pass (literature-range default)
-MIN_DIST = 0.6       # s train spacing behind a slower car
-DUEL_LOSS = 0.35     # s lost by both cars in a passing duel
+OT_THRESH = 0.8      # fallback pass threshold when the track has no TUM params
+MIN_DIST = 0.5       # s train spacing (TUM RACE_PARS min_t_dist)
+DUEL_LOSS = 0.3      # s lost in a passing duel (TUM t_duel / t_overtake_loser)
 POINTS = [25, 18, 15, 12, 10, 8, 6, 4, 2, 1]
+
+_TUM_PARAMS = Path(__file__).resolve().parents[2] / "resources" / "tum_overtake_params.json"
+
+
+def track_ot_thresh(event: str) -> float:
+    """Per-track pace edge needed to pass, from the TUM-fitted F1 values with
+    the DRS effect applied (F2 runs F1-style DRS): t_gap_overtake + t_drseffect.
+    Silverstone ~0.86s ... Monaco ~3.5s. Falls back to OT_THRESH."""
+    try:
+        import json
+        tracks = json.loads(_TUM_PARAMS.read_text())["tracks"]
+        t = tracks.get(canon(event))
+        if t and t.get("t_gap_overtake") is not None:
+            return max(0.4, t["t_gap_overtake"] + (t.get("t_drseffect") or 0.0))
+    except (OSError, ValueError, KeyError):
+        pass
+    return OT_THRESH
 
 
 # --------------------------------------------------------------------------- #
@@ -151,7 +168,8 @@ def build_field(db: Path, prior_db: Path | None, event: str,
                                                .get("pace_delta") or 0.5))
         grid = {c: i + 1 for i, c in enumerate(order)}
     return {"drivers": drivers, "grid": grid, "n_laps": n_laps or 33,
-            "base": base, "deg": (d1, d2), "pit_loss": pit_loss}
+            "base": base, "deg": (d1, d2), "pit_loss": pit_loss,
+            "ot_thresh": track_ot_thresh(event)}
 
 
 # --------------------------------------------------------------------------- #
@@ -166,6 +184,7 @@ def run_race(field: dict, stoch: dict, sc_risk: dict, profiles: dict,
     d1, d2 = field["deg"]
     pit_loss = field["pit_loss"]
     hazard = (sc_risk or {}).get("hazard_per_lap", 0.04)
+    ot = field.get("ot_thresh", OT_THRESH)
     cars = list(drivers)
 
     def prof(c):
@@ -245,7 +264,7 @@ def run_race(field: dict, stoch: dict, sc_risk: dict, profiles: dict,
                 if 0 < gap_prev and t < adj[ahead] + MIN_DIST:
                     prev_pace = raw[ahead] - cum[ahead]
                     my_pace = raw[c] - cum[c]
-                    if prev_pace - my_pace < OT_THRESH:
+                    if prev_pace - my_pace < ot:
                         t = adj[ahead] + MIN_DIST
                     else:
                         t = max(t, adj[ahead] - 0.1) + DUEL_LOSS

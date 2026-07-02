@@ -20,7 +20,7 @@ from f2strat.fia.parse import (parse_classification, parse_history_chart,
                                parse_quali_classification, parse_sector_analysis)
 
 FN_RE = re.compile(
-    r"^(?P<year>\d{4})_(?P<rnd>\d+)_(?P<country>[a-z]+)_f2_(?P<sess>[pqr]\d)_timing_"
+    r"^(?P<year>\d{4})_(?P<rnd>\d+)_(?P<country>[a-z]+)_f[23]_(?P<sess>[pqr]\d)_timing_"
     r"(?P<doc>[a-z]+)_v\d+\.pdf$")
 
 SESSION_NAMES = {"r1": "Sprint Race", "r2": "Feature Race",

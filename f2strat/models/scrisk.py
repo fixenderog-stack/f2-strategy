@@ -23,6 +23,10 @@ from f2strat.models.fit import load_session, slow_laps
 
 M_PSEUDO = 2.0   # shrinkage weight, in races
 
+# F3 races run the same weekends on the same circuits — they sample the same
+# track's SC risk, so pool them into the priors when the DBs exist.
+EXTRA_DBS = [Path("data/f3_2025.sqlite"), Path("data/f3_2026.sqlite")]
+
 # the same circuit appears under different event slugs across seasons
 _ALIAS = {"monte-carlo": "monaco"}
 
@@ -52,6 +56,8 @@ def sc_stats(dbs: list[Path]) -> dict[str, dict]:
     """{event: {races, phases, sc_laps, p_race, hazard_per_lap, rate}} + '_global'."""
     per_track: dict[str, dict] = defaultdict(
         lambda: {"races": 0, "phases": 0, "sc_laps": 0, "laps": []})
+    dbs = [d for d in dbs if d] + [d for d in EXTRA_DBS
+                                   if d.exists() and d not in dbs]
     for db in dbs:
         if not db or not Path(db).exists():
             continue
