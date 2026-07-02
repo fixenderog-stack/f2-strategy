@@ -175,6 +175,76 @@ def parse_pitstop_summary(pdf: Path) -> list[dict]:
 
 # driver names print as "First SURNAME", optionally starred ("Alexander DUNNE *")
 # --------------------------------------------------------------------------- #
+# maximum speeds (per-trap session maxima: ST / FL / I1 / I2)
+# --------------------------------------------------------------------------- #
+
+_TRAPS = {"SPEED TRAP": "ST", "FINISH LINE": "FL",
+          "INTERMEDIATE 1": "I1", "INTERMEDIATE 2": "I2"}
+_CARNAME_RE = re.compile(r"^(\d+)\s+([A-Z]\..+)$")
+_SPEED_RE = re.compile(r"^\d{2,3}\.\d$")
+
+
+def parse_max_speeds(pdf: Path) -> list[dict]:
+    """-> [{trap: 'ST'|'FL'|'I1'|'I2', car, driver, kmh}] session maxima."""
+    rows: list[dict] = []
+    trap = None
+    pending = None
+    for tok in _tokens(pdf):
+        if tok in _TRAPS:
+            trap = _TRAPS[tok]
+            pending = None
+            continue
+        if tok == "KM/H" or trap is None:
+            continue
+        m = _CARNAME_RE.match(tok)
+        if m:
+            pending = (int(m.group(1)), m.group(2))
+            continue
+        if pending and _SPEED_RE.match(tok):
+            rows.append({"trap": trap, "car": pending[0],
+                         "driver": pending[1], "kmh": float(tok)})
+            pending = None
+    return rows
+
+
+# --------------------------------------------------------------------------- #
+# qualifying classification (grid + best time)
+# --------------------------------------------------------------------------- #
+
+def _is_quali_name(tok: str) -> bool:
+    # "Noel LEON" or initial-style "T. INTHRAPHUVASAK"
+    if tok in ("LAP", "LAPS", "DNF", "DNS", "DSQ", "PIT", "GAP", "TIME"):
+        return False
+    return bool(re.match(r"^(?:[A-Z]\.|[A-Z][a-z'\-\.]+)(?: [A-Za-z'\-\.]+)* [A-Z'\-]{2,}\s*\*?$", tok))
+
+
+def parse_quali_classification(pdf: Path) -> list[dict]:
+    """-> [{pos, car, driver, team, best_s}] in grid order."""
+    toks = _tokens(pdf)
+    rows: list[dict] = []
+    i, n = 0, len(toks)
+    while i + 3 < n:
+        if toks[i] in ("NOT CLASSIFIED", "PENALTIES"):
+            break
+        if INT_RE.match(toks[i]) and INT_RE.match(toks[i + 1]) \
+                and _is_quali_name(toks[i + 2]):
+            pos, car, driver = int(toks[i]), int(toks[i + 1]), toks[i + 2]
+            j = i + 3
+            team_parts = []
+            while j < n and not TIME_RE.match(toks[j]) and len(team_parts) < 5:
+                team_parts.append(toks[j])
+                j += 1
+            best = _t2s(toks[j]) if j < n and TIME_RE.match(toks[j]) else None
+            rows.append({"pos": pos, "car": car,
+                         "driver": driver.strip("* "),
+                         "team": " ".join(team_parts), "best_s": best})
+            i = j + 1
+            continue
+        i += 1
+    return rows
+
+
+# --------------------------------------------------------------------------- #
 # sector analysis (multi-column layout -> word geometry, not text flow)
 # --------------------------------------------------------------------------- #
 

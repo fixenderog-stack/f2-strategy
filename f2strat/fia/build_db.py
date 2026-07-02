@@ -16,7 +16,8 @@ import sqlite3
 from pathlib import Path
 
 from f2strat.fia.parse import (parse_classification, parse_history_chart,
-                               parse_pitstop_summary, parse_sector_analysis)
+                               parse_max_speeds, parse_pitstop_summary,
+                               parse_quali_classification, parse_sector_analysis)
 
 FN_RE = re.compile(
     r"^(?P<year>\d{4})_(?P<rnd>\d+)_(?P<country>[a-z]+)_f2_(?P<sess>[pqr]\d)_timing_"
@@ -45,6 +46,12 @@ CREATE TABLE IF NOT EXISTS sectors(
   session_id INT, car INT, lap INT,
   s1 REAL, s2 REAL, s3 REAL, v1 REAL, v2 REAL, v3 REAL, laptime_s REAL,
   UNIQUE(session_id, car, lap));
+CREATE TABLE IF NOT EXISTS speeds(
+  session_id INT, car INT, trap TEXT, kmh REAL,
+  UNIQUE(session_id, car, trap));
+CREATE TABLE IF NOT EXISTS grid(
+  session_id INT, car INT, grid_pos INT, quali_best_s REAL,
+  UNIQUE(session_id, car));
 """
 
 
@@ -113,6 +120,22 @@ def build(pdf_root: Path, db_path: Path, year: int) -> None:
                         "INSERT OR REPLACE INTO sectors VALUES(?,?,?,?,?,?,?,?,?,?)",
                         (sid, r["car"], r["lap"], r["s1"], r["s2"], r["s3"],
                          r["v1"], r["v2"], r["v3"], r["laptime_s"]))
+
+            spd = next((p for (s, d), p in docs.items()
+                        if s == sess and d.endswith("maximumspeeds")), None)
+            if spd:
+                for r in parse_max_speeds(spd):
+                    con.execute("INSERT OR REPLACE INTO speeds VALUES(?,?,?,?)",
+                                (sid, r["car"], r["trap"], r["kmh"]))
+
+            if sess == "r2":
+                # grid for the feature = qualifying classification
+                q = next((p for (s, d), p in docs.items()
+                          if s == "q0" and "classification" in d), None)
+                if q:
+                    for r in parse_quali_classification(q):
+                        con.execute("INSERT OR REPLACE INTO grid VALUES(?,?,?,?)",
+                                    (sid, r["car"], r["pos"], r["best_s"]))
 
             cls = next((p for (s, d), p in docs.items()
                         if s == sess and "classification" in d), None)

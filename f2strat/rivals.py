@@ -70,6 +70,16 @@ def profile_season(db: Path) -> dict:
                 "SELECT car, lap, s1, s2, s3, v1, v2, v3 FROM sectors "
                 "WHERE session_id=?", (sid,)):
             sectors[car][lap] = (s1, s2, s3, v1, v2, v3)
+        traps: dict[int, dict[str, float]] = defaultdict(dict)
+        for car, trap, kmh in con.execute(
+                "SELECT car, trap, kmh FROM speeds WHERE session_id=?", (sid,)):
+            traps[car][trap] = kmh
+        st_field = [v["ST"] for v in traps.values() if "ST" in v]
+        st_med = statistics.median(st_field) if len(st_field) >= 10 else None
+        grid_rows = {car: (gp, qb) for car, gp, qb in con.execute(
+            "SELECT car, grid_pos, quali_best_s FROM grid WHERE session_id=?",
+            (sid,))}
+        q_best = min((qb for _, qb in grid_rows.values() if qb), default=None)
         n_laps = max(max(cl) for cl in laps.values())
         drivers = {car: (drv, team) for car, drv, team in con.execute(
             "SELECT car, driver, team FROM drivers WHERE session_id=?", (sid,))}
@@ -181,6 +191,26 @@ def profile_season(db: Path) -> dict:
                     for key in ("s1", "s2", "s3", "v1", "v2", "v3"):
                         if key in d:
                             acc[drv]["sd_" + key].append(d[key])
+
+            # --- top speed / tow / start / quali ---------------------------- #
+            if st_med is not None and "ST" in traps.get(car, {}):
+                acc[drv]["st_delta"].append(traps[car]["ST"] - st_med)
+                acc[drv]["st_best"].append(traps[car]["ST"])
+            if mine:
+                # tow exploitation: peak vs typical trap speed over racing laps
+                gains = []
+                for i in (3, 4, 5):
+                    v = sorted(mine[i])
+                    if len(v) >= 8:
+                        gains.append(v[int(0.9 * (len(v) - 1))]
+                                     - statistics.median(v))
+                if gains:
+                    acc[drv]["tow"].append(statistics.median(gains))
+            g = grid_rows.get(car)
+            if g and 1 in cl and cl[1].get("pos"):
+                acc[drv]["start"].append(g[0] - cl[1]["pos"])
+            if g and g[1] and q_best:
+                acc[drv]["quali"].append(g[1] - q_best)
             for d in deg_by_car.get(car, []):
                 acc[drv]["deg"].append(d)
             if ev_med is not None and durs.get(team):
@@ -238,6 +268,11 @@ def profile_season(db: Path) -> dict:
             "inlap": round(statistics.median(a["inlap"]), 2) if a["inlap"] else None,
             "outlap": round(statistics.median(a["outlap"]), 2) if a["outlap"] else None,
             "campos": TEAM_PATTERN.lower() in meta[drv]["team"].lower(),
+            "st_delta": round(statistics.median(a["st_delta"]), 1) if a["st_delta"] else None,
+            "st_best": round(max(a["st_best"]), 1) if a["st_best"] else None,
+            "tow": round(statistics.median(a["tow"]), 1) if a["tow"] else None,
+            "start_avg": round(statistics.mean(a["start"]), 1) if a["start"] else None,
+            "quali_delta": round(statistics.median(a["quali"]), 3) if a["quali"] else None,
         }
         # season sector medians (deltas vs field + sector deg)
         season = {}
@@ -322,7 +357,12 @@ Season = median across events; sample sizes are small early season.</div>
 <table id="grid"><thead><tr>
 <th data-k="__name">Driver</th><th data-k="team">Team</th><th data-k="races">R</th>
 <th data-k="pace_delta" title="median clean pace vs field, s/lap">Pace &Delta;</th>
+<th data-k="quali_delta" title="qualifying best vs pole, s (median across events)">Quali &Delta;</th>
 <th data-k="deg" title="tyre deg slope, s/lap">Deg</th>
+<th data-k="st_delta" title="speed-trap max vs field median, km/h (median across events)">Top spd &Delta;</th>
+<th data-k="st_best" title="best speed-trap figure of the season, km/h">Best ST</th>
+<th data-k="tow" title="p90 minus median trap speed over racing laps, km/h — how much they run in tows">Tow</th>
+<th data-k="start_avg" title="grid position minus lap-1 position, mean (positive = gains at starts)">Start &Delta;</th>
 <th data-k="consistency" title="median abs deviation of clean laps, s">Consist</th>
 <th data-k="stop_lap" title="median first green-flag stop lap">Stop lap</th>
 <th data-k="sc_stop_pct" title="share of first stops taken under SC">SC stop %</th>
@@ -332,8 +372,11 @@ Season = median across events; sample sizes are small early season.</div>
 <th data-k="inlap" title="in-lap cost vs own pace, s (incl. pit-entry transit)">In-lap</th>
 <th data-k="outlap" title="out-lap cost vs own pace, s (incl. pit-exit transit)">Out-lap</th>
 </tr></thead><tbody></tbody></table>
-<div class="note"><b>Reading it:</b> Pace &Delta; &lt; 0 = faster than the field.
-Stop lap ~6-8 = rushes the window open (undercut-aggressive), 15+ = runs long.
+<div class="note"><b>Reading it:</b> Pace &Delta; &lt; 0 = faster than the field; Quali &Delta; = gap to
+pole (s). Top spd &Delta; = speed-trap max vs field median (setup drag profile); Best ST = season-best
+trap figure; Tow = p90&minus;median trap speed over racing laps (how much of their speed comes from
+slipstream — high tow + low Top spd &Delta; = draggy car that lives in packs). Start &Delta; = average
+positions gained on lap 1 vs grid. Stop lap ~6-8 = rushes the window open, 15+ = runs long.
 UC win % on few attempts is noisy. In/out-lap costs include each track's pit transit,
 so they are each driver's personal pit-loss contribution — lower = better undercut execution.
 Campos rows highlighted.</div>
@@ -441,7 +484,10 @@ function drawTable(){
     if(r.campos)tr.className="campos";
     const pc=r.pace_delta<0?"good":"bad";
     tr.innerHTML=`<td>${r.__name}</td><td>${r.team}</td><td>${r.races}</td>
-      <td class="${pc}">${f(r.pace_delta,3,true)}</td><td>${f(r.deg)}</td>
+      <td class="${pc}">${f(r.pace_delta,3,true)}</td><td>${f(r.quali_delta,3,true)}</td>
+      <td>${f(r.deg)}</td>
+      <td>${f(r.st_delta,1,true)}</td><td>${f(r.st_best,1)}</td><td>${f(r.tow,1)}</td>
+      <td>${f(r.start_avg,1,true)}</td>
       <td>${f(r.consistency)}</td><td>${r.stop_lap??"–"}</td><td>${r.sc_stop_pct??"–"}</td>
       <td>${r.uc_att}</td><td>${r.uc_win_pct??"–"}</td><td>${f(r.crew_delta,2,true)}</td>
       <td>${f(r.inlap,1)}</td><td>${f(r.outlap,1)}</td>`;
