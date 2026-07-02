@@ -161,7 +161,12 @@ def _track_priors(event: str, prior_db: Path | None) -> tuple[tuple[float, float
                 d1 = [s["deg_s_per_lap"] for s in r["fit"]["stints"] if s["stint"] == 1]
                 d2 = [s["deg_s_per_lap"] for s in r["fit"]["stints"] if s["stint"] == 2]
                 if d1 and d2:
-                    deg = (statistics.median(d1), statistics.median(d2))
+                    cand = (statistics.median(d1), statistics.median(d2))
+                    # wet / red-flag / SC-compressed races produce absurd stint
+                    # fits (Silverstone 2025 wet: stint-2 "deg" 2.2 s/lap) —
+                    # only accept physically plausible dry-deg priors
+                    if all(-0.02 <= d <= 0.40 for d in cand):
+                        deg = cand
             if r["pit"]["pit_loss_median_s"]:
                 pit = r["pit"]["pit_loss_median_s"]
         except KeyError:
