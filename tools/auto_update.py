@@ -110,6 +110,13 @@ def main() -> int:
         log("DBs rebuilt")
         deploy_needed = True
 
+    # --- FP long-run report the moment practice laptimes land --------------- #
+    if changed and list(f2dir.glob("*p0*laptimes*.pdf")):
+        rc = run([sys.executable, "-m", "f2strat", "fp", "--event", EVENT,
+                  "--year", "2026", "--html", "site/fp-silverstone.html"])
+        log(f"FP report rc={rc} -> site/fp-silverstone.html")
+        deploy_needed = True
+
     # --- Sunday plan the moment the real grid exists ------------------------ #
     got = find_grid()
     if got:

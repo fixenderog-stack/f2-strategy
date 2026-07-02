@@ -17,7 +17,8 @@ from pathlib import Path
 
 from f2strat.fia.parse import (parse_classification, parse_history_chart,
                                parse_max_speeds, parse_pitstop_summary,
-                               parse_quali_classification, parse_sector_analysis)
+                               parse_quali_classification, parse_sector_analysis,
+                               parse_session_laptimes)
 
 FN_RE = re.compile(
     r"^(?P<year>\d{4})_(?P<rnd>\d+)_(?P<country>[a-z]+)_f[23]_(?P<sess>[pqr]\d)_timing_"
@@ -68,6 +69,45 @@ def build(pdf_root: Path, db_path: Path, year: int) -> None:
             m = FN_RE.match(pdf.name)
             if m:
                 docs[(m["sess"], m["doc"])] = pdf
+        # free practice: every lap of every car from the laptimes doc
+        fp = next((p for (s, d), p in docs.items()
+                   if s == "p0" and d.endswith("laptimes")), None)
+        if fp is not None:
+            m = FN_RE.match(fp.name)
+            con.execute(
+                "INSERT OR IGNORE INTO sessions(year,event,round,country,session_code,session_name)"
+                " VALUES(?,?,?,?,?,?)",
+                (year, ev_dir.name, int(m["rnd"]), m["country"], "p0", "Practice"))
+            sid = con.execute(
+                "SELECT id FROM sessions WHERE year=? AND event=? AND session_code='p0'",
+                (year, ev_dir.name)).fetchone()[0]
+            fp_rows = parse_session_laptimes(fp)
+            con.executemany(
+                "INSERT OR REPLACE INTO laps VALUES(?,?,?,?,?,?,?,?)",
+                [(sid, r["car"], r["lap"], None, None, None, r["laptime_s"],
+                  1 if r["pit"] else 0) for r in fp_rows])
+            for r in fp_rows:
+                con.execute("INSERT OR IGNORE INTO drivers VALUES(?,?,?,?)",
+                            (sid, r["car"], r["driver"], ""))
+            for doc_name, parser, sql in (
+                ("sectoranalysis", parse_sector_analysis,
+                 "INSERT OR REPLACE INTO sectors VALUES(?,?,?,?,?,?,?,?,?,?)"),
+            ):
+                d = next((p for (s, dd), p in docs.items()
+                          if s == "p0" and dd.endswith(doc_name)), None)
+                if d:
+                    for r in parser(d):
+                        con.execute(sql, (sid, r["car"], r["lap"], r["s1"], r["s2"],
+                                          r["s3"], r["v1"], r["v2"], r["v3"],
+                                          r["laptime_s"]))
+            spd0 = next((p for (s, dd), p in docs.items()
+                         if s == "p0" and dd.endswith("maximumspeeds")), None)
+            if spd0:
+                for r in parse_max_speeds(spd0):
+                    con.execute("INSERT OR REPLACE INTO speeds VALUES(?,?,?,?)",
+                                (sid, r["car"], r["trap"], r["kmh"]))
+            print(f"[db] {ev_dir.name} Practice: {len(fp_rows)} lap rows")
+
         for sess in ("r1", "r2"):
             hist = next((p for (s, d), p in docs.items()
                          if s == sess and d.endswith("historychart")), None)

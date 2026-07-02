@@ -175,6 +175,48 @@ def parse_pitstop_summary(pdf: Path) -> list[dict]:
 
 # driver names print as "First SURNAME", optionally starred ("Alexander DUNNE *")
 # --------------------------------------------------------------------------- #
+# practice / qualifying lap times (every lap of every car)
+# --------------------------------------------------------------------------- #
+
+_LAPNO_RE = re.compile(r"^(\d+)\s*(P?)\s*$")
+_FP_HDR_RE = re.compile(r"^(\d+)\s+(\S.*[A-Z]{2,}.*)$")
+
+
+def parse_session_laptimes(pdf: Path) -> list[dict]:
+    """practicesession/qualifyingsession laptimes -> [{car, driver, lap,
+    laptime_s|None, pit}]. Lap 1 prints the TIME OF DAY (no lap time); 'P'
+    marks pit in-laps; column order within a driver block is irrelevant."""
+    rows: list[dict] = []
+    car = driver = None
+    pending = None
+    for tok in _tokens(pdf):
+        if tok in ("NO", "TIME"):
+            pending = None
+            continue
+        m = _FP_HDR_RE.match(tok)
+        if m and not _LAPNO_RE.match(tok) and any(
+                w.isupper() and len(w) >= 2 for w in m.group(2).split()):
+            car, driver = int(m.group(1)), m.group(2).strip()
+            pending = None
+            continue
+        lm = _LAPNO_RE.match(tok)
+        if lm and car is not None:
+            pending = (int(lm.group(1)), lm.group(2) == "P")
+            continue
+        if pending and car is not None:
+            lap, pit = pending
+            pending = None
+            t = None
+            if TIME_RE.match(tok):
+                t = _t2s(tok)
+            elif re.match(r"^\d+:\d\d\.\d{3}$", tok):
+                t = _t2s(tok)
+            rows.append({"car": car, "driver": driver, "lap": lap,
+                         "laptime_s": t, "pit": pit})
+    return rows
+
+
+# --------------------------------------------------------------------------- #
 # maximum speeds (per-trap session maxima: ST / FL / I1 / I2)
 # --------------------------------------------------------------------------- #
 
