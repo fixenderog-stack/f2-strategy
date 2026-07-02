@@ -5,3 +5,5 @@ __pycache__/
 site/
 .vercel/
 !data/*.json
+logs/
+SUNDAY_PLAN.md
