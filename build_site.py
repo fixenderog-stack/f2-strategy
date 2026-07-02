@@ -5,6 +5,7 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
+from f2strat.models.scrisk import sc_stats
 from f2strat.rivals import profile_season, render_rivals_html
 from f2strat.viewer import build_payload, render_html
 
@@ -35,10 +36,12 @@ def main() -> int:
             "ORDER BY round", (year,))]
         con.close()
         season_profiles = profile_season(db)   # rival intel, once per season
+        risk_all = sc_stats([db, prior] if prior else [db])
         for event, rnd in events:
             try:
                 payload = build_payload(db, event, prior, team=TEAM,
-                                        profiles=season_profiles)
+                                        profiles=season_profiles,
+                                        sc_risk_all=risk_all)
             except Exception as exc:  # noqa: BLE001
                 print(f"  !! {year} {event}: {exc!r} — skipped")
                 continue

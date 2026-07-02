@@ -19,7 +19,8 @@ from f2strat.sim.race import EARLIEST_STOP_LAP
 
 def build_payload(db: Path, event: str, prior_db: Path | None,
                   team: str | None = None,
-                  profiles: dict[str, dict] | None = None) -> dict:
+                  profiles: dict[str, dict] | None = None,
+                  sc_risk_all: dict | None = None) -> dict:
     con = sqlite3.connect(db)
     sid, laps, stops = load_session(con, event, "r2")
     year, circuit = con.execute(
@@ -56,13 +57,17 @@ def build_payload(db: Path, event: str, prior_db: Path | None,
     view = LiveView(laps, stops)
     advisor = None
     if tcars:
+        from f2strat.models.scrisk import canon, sc_stats
         from f2strat.strategy import TeamAdvisor
         if profiles is None:
             from f2strat.rivals import profile_season
             profiles = profile_season(db)
+        if sc_risk_all is None:
+            sc_risk_all = sc_stats([db, prior_db])
         car_prof = {c: profiles.get(v["name"], {}) for c, v in drivers.items()}
         advisor = TeamAdvisor(view, n_laps, tcars, prior_deg, pit_loss,
-                              profiles=car_prof)
+                              profiles=car_prof,
+                              sc_risk=sc_risk_all.get(canon(event)))
     frames = []
     base = None
     import statistics

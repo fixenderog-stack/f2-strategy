@@ -37,6 +37,8 @@ def main() -> int:
         from f2strat.viewer import main as run
     elif cmd == "rivals":
         from f2strat.rivals import main as run
+    elif cmd == "sc-risk":
+        from f2strat.models.scrisk import main as run
     else:
         print(f"unknown command: {cmd}")
         return 2

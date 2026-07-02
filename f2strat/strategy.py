@@ -36,7 +36,8 @@ CLEAR_AIR = 2.5           # s — rejoin gap that counts as free air
 class TeamAdvisor:
     def __init__(self, view: LiveView, n_laps: int, team_cars: list[int],
                  prior_deg: tuple[float, float], pit_loss: float,
-                 profiles: dict[int, dict] | None = None):
+                 profiles: dict[int, dict] | None = None,
+                 sc_risk: dict | None = None):
         self.view = view
         self.n_laps = n_laps
         self.team = team_cars
@@ -45,7 +46,19 @@ class TeamAdvisor:
         # car -> season profile from f2strat.rivals (uc_win_pct, crew_delta,
         # inlap/outlap, st_delta, start_avg ...); rival-specific weighting
         self.prof = profiles or {}
+        # this track's historical SC likelihood (f2strat.models.scrisk):
+        # {p_race, hazard_per_lap, phases, races}
+        self.sc_risk = sc_risk or {}
         self._fired: set[tuple] = set()   # (car, type[, rival]) edge memory
+
+    def _sc_option(self, until_lap: int) -> tuple[float, float] | None:
+        """(P(new SC before until_lap), expected saving s) from the track hazard."""
+        import math
+        hz = self.sc_risk.get("hazard_per_lap")
+        if not hz or until_lap <= self.view.n:
+            return None
+        p = 1 - math.exp(-hz * (until_lap - self.view.n))
+        return p, 0.26 * self.pit_loss
 
     # ---------------- rival-profile helpers ---------------- #
 
@@ -188,12 +201,26 @@ class TeamAdvisor:
             # and this advisor only ever plan a single stop)
             if not stopped and N == EARLIEST_STOP_LAP:
                 w = f", free-track optimum laps {window[0]}–{window[1]}" if window else ""
-                emit("WINDOW_OPEN", f"one-stop race: mandatory-stop window OPEN{w}",
+                sc_note = ""
+                if self.sc_risk.get("races"):
+                    sc_note = (f"; hist SC here: {self.sc_risk['phases']} phases in "
+                               f"{self.sc_risk['races']} races = "
+                               f"{self.sc_risk['p_race']:.0%} chance this race")
+                emit("WINDOW_OPEN",
+                     f"one-stop race: mandatory-stop window OPEN{w}{sc_note}",
                      once_key=())
             if not stopped and window and window[0] <= N + 1 <= window[1]:
+                opt = self._sc_option(window[1])
+                sc_note = ""
+                if opt and opt[0] >= 0.25:
+                    p, save = opt
+                    sc_note = (f" SC option: ~{p:.0%} chance of an SC before "
+                               f"lap {window[1]} (cheap stop saves ~{save:.0f}s, "
+                               f"EV ~{p * save:.0f}s) — bias to the LATE edge "
+                               f"and react.")
                 emit("OPTIMUM", f"inside the free-track window "
                      f"(laps {window[0]}–{window[1]}) — box when traffic allows; "
-                     + self._rejoin(car, gaps), once_key=())
+                     + self._rejoin(car, gaps) + sc_note, once_key=())
             if not stopped and N >= self.n_laps - 6:
                 emit("WINDOW_CLOSING",
                      f"only {self.n_laps - 1 - N} legal laps left for the "
