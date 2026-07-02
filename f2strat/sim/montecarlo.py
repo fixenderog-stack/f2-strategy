@@ -116,7 +116,7 @@ def calibrate_stochastics(dbs: list[Path]) -> dict:
 
 
 def build_field(db: Path, prior_db: Path | None, event: str,
-                profiles: dict) -> dict:
+                profiles: dict, grid_override: dict[int, int] | None = None) -> dict:
     """Field + track parameters for the event (pre-race state)."""
     con = sqlite3.connect(db)
     row = con.execute("SELECT id FROM sessions WHERE event=? AND session_code='r2'",
@@ -163,6 +163,8 @@ def build_field(db: Path, prior_db: Path | None, event: str,
             continue
     if base is None:
         base = 100.0
+    if grid_override:
+        grid = {c: p for c, p in grid_override.items() if c in drivers}
     if not grid:  # unknown grid: pace order from profiles
         order = sorted(drivers, key=lambda c: (profiles.get(drivers[c], {})
                                                .get("pace_delta") or 0.5))
@@ -295,12 +297,12 @@ def run_race(field: dict, stoch: dict, sc_risk: dict, profiles: dict,
 
 def evaluate(db: Path, prior_db: Path | None, event: str, our_car: int,
              targets: list[int] | None = None, sims: int = 600,
-             seed: int = 2026) -> list[dict]:
+             seed: int = 2026, grid_override: dict[int, int] | None = None) -> list[dict]:
     from f2strat.rivals import profile_season
     profiles = profile_season(db)
     stoch = calibrate_stochastics([db, prior_db])
     risk = sc_stats([db, prior_db]).get(canon(event))
-    field = build_field(db, prior_db, event, profiles)
+    field = build_field(db, prior_db, event, profiles, grid_override)
     n_laps = field["n_laps"]
     targets = targets or sorted({EARLIEST_STOP_LAP, 8, 10, 12, 15, 18, 22,
                                  min(26, n_laps - 4)})
