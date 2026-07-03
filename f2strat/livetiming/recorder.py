@@ -163,16 +163,18 @@ class Recorder:
             last_hub = time.monotonic()
             # long-lived connections can silently lose their feed subscription
             # while keepalives keep flowing (observed: 14h F2 connection, zero
-            # hub messages through a live session) -> force a clean reconnect
-            # (fresh JoinFeeds + snapshot) if no hub traffic for RESUB_AFTER
-            RESUB_AFTER = 2 * 3600.0
+            # hub messages through a live F2 practice) -> force a clean
+            # reconnect (fresh JoinFeeds + snapshot) if no hub traffic for
+            # RESUB_AFTER. Reconnects are ~free; 45min keeps any subscription
+            # young going into a session
+            RESUB_AFTER = 45 * 60.0
             while True:
                 if self.probe and time.monotonic() > probe_deadline:
                     print(f"[recorder] probe window over ({self.frames} frames)")
                     return
                 timeout = 5.0 if self.probe else silence_limit
                 if time.monotonic() - last_hub > RESUB_AFTER:
-                    raise RuntimeError("no hub traffic for 2h - resubscribing")
+                    raise RuntimeError("no hub traffic for 45min - resubscribing")
                 try:
                     raw = await asyncio.wait_for(ws.recv(), timeout=timeout)
                     last_data = time.monotonic()

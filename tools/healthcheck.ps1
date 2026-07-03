@@ -59,3 +59,40 @@ try {
     cmd /c "vercel deploy --prod --yes" | Out-Null
     Note "site redeploy attempted rc=$LASTEXITCODE"
 }
+
+# 5) SESSION-WINDOW liveness: during a live session, the series' newest
+# recording must show fresh datafeed frames (keepalives are not enough —
+# a connection can silently lose its subscription; bit us in F2 FP Silverstone).
+# Windows in LOCAL (Madrid) time, +grace; quali/races Fri 03 - Sun 05 Jul 2026.
+$windows = @(
+    @{s="F3"; from="2026-07-03 14:55"; to="2026-07-03 15:45"},
+    @{s="F2"; from="2026-07-03 15:50"; to="2026-07-03 16:40"},
+    @{s="F3"; from="2026-07-04 10:30"; to="2026-07-04 11:30"},
+    @{s="F2"; from="2026-07-04 14:40"; to="2026-07-04 15:45"},
+    @{s="F3"; from="2026-07-05 09:20"; to="2026-07-05 10:20"},
+    @{s="F2"; from="2026-07-05 12:10"; to="2026-07-05 13:30"}
+)
+$now = Get-Date
+foreach ($w in $windows) {
+    if ($now -lt (Get-Date $w.from) -or $now -gt (Get-Date $w.to)) { continue }
+    $rec = Get-ChildItem "$root\data\recordings\$($w.s)_*.jsonl" |
+        Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    $fresh = $false
+    if ($rec) {
+        $tail = Get-Content $rec.FullName -Tail 400 | Where-Object { $_ -match '"datafeed"' } | Select-Object -Last 1
+        if ($tail -match '"ts":([0-9]+)') {
+            $age = [double]$now.ToUniversalTime().Subtract([datetime]'1970-01-01').TotalSeconds - [double]$Matches[1]
+            if ($age -lt 600) { $fresh = $true }
+        }
+    }
+    if ($fresh) { Note "OK session-live $($w.s)" }
+    else {
+        Note "RETRY session-live $($w.s): no fresh datafeed in window - bouncing recorder"
+        Get-CimInstance Win32_Process -Filter "Name='python.exe'" |
+            Where-Object { $_.CommandLine -like "*f2strat*record*--series $($w.s)*" } |
+            ForEach-Object { Stop-Process -Id $_.ProcessId -Force -Confirm:$false }
+        Start-Sleep -Seconds 5
+        schtasks /run /tn "F2Strat Recorders" | Out-Null
+        Note "recorder $($w.s) bounced"
+    }
+}
