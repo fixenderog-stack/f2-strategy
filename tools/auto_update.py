@@ -157,7 +157,8 @@ def main() -> int:
             if list(g) and not state.get(key):
                 rc = run([sys.executable, "-m", "f2strat", "report",
                           "--event", EVENT, "--session", sess, "--series", series,
-                          "--html", f"site/report-{series}-{EVENT}-{sess}.html"])
+                          "--html", f"site/report-{series}-{EVENT}-{sess}.html",
+                          "--pdf", f"site/report-{series}-{EVENT}-{sess}.pdf"])
                 log(f"report {key} rc={rc}")
                 if rc == 0:
                     state[key] = True
@@ -210,9 +211,11 @@ def main() -> int:
                 "</title></head><body style='background:#0d0d0d;color:#c3c2b7;"
                 "font:14px/1.6 system-ui;padding:28px'><pre>" + md +
                 "</pre></body></html>", encoding="utf-8")
+            from f2strat.reports import write_pdf
+            write_pdf(md, ROOT / "site/plan-silverstone.pdf", "Sunday plan")
             marker.parent.mkdir(exist_ok=True)
             marker.write_text(ghash)
-            log("SUNDAY_PLAN.md + site/plan-silverstone.html written")
+            log("SUNDAY_PLAN.md + site/plan-silverstone.html + .pdf written")
             deploy_needed = True
             notify("Sunday strategy plan ready",
                    "MC plan from the real qualifying grid is up.",

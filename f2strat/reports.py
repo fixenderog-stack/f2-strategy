@@ -29,6 +29,13 @@ SESSION_LABEL = {"p0": "Free Practice", "q0": "Qualifying",
                  "r1": "Sprint Race", "r2": "Feature Race"}
 
 
+def _laptime(s: float | None) -> str:
+    if s is None:
+        return ""
+    m = int(s // 60)
+    return f"{m}:{s - 60 * m:06.3f}" if m else f"{s:.3f}"
+
+
 def _campos(team: str | None) -> bool:
     return bool(team) and TEAM_PATTERN.lower() in team.lower()
 
@@ -44,6 +51,8 @@ def _hdr(series, event, year, sess, bluf: list[str]) -> list[str]:
 def quali_report(pdf_dir: Path, series, event, year) -> str | None:
     from f2strat.fia.parse import parse_quali_classification
     pdfs = sorted(glob.glob(str(pdf_dir / "*q0*classification*.pdf")))
+    if not pdfs:  # timing pack not published yet: use the decision-doc download
+        pdfs = sorted(glob.glob(f"logs/dd_*{event}*quali*classification*.pdf")) or                sorted(glob.glob("logs/dd_*quali*classification*.pdf"))
     if not pdfs:
         return None
     rows = parse_quali_classification(Path(pdfs[-1]))
@@ -52,7 +61,7 @@ def quali_report(pdf_dir: Path, series, event, year) -> str | None:
     pole = rows[0]
     campos = [r for r in rows if _campos(r.get("team"))]
     bluf = [f"Pole: **{pole['driver']}** ({pole['team']}) "
-            f"{pole['best_s']:.3f}s" if pole.get("best_s") else
+            f"{_laptime(pole['best_s'])}" if pole.get("best_s") else
             f"Pole: **{pole['driver']}**"]
     for c in campos:
         gap = (f" (+{c['best_s'] - pole['best_s']:.3f})"
@@ -70,7 +79,7 @@ def quali_report(pdf_dir: Path, series, event, year) -> str | None:
                if r.get("best_s") and pole.get("best_s") and r["pos"] > 1 else "")
         star = " ★" if _campos(r.get("team")) else ""
         md.append(f"| {r['pos']} | {r['car']} | {r['driver']}{star} "
-                  f"| {r['team']} | {r.get('best_s') or ''} | {gap} |")
+                  f"| {r['team']} | {_laptime(r.get('best_s'))} | {gap} |")
     md += ["", "## Caveats",
            "- Provisional classification; penalties may reshuffle the grid.",
            "- One-lap pace only — race-pace read comes from FP/race reports."]
@@ -152,12 +161,45 @@ def race_report(db: Path, series, event, sess) -> str | None:
     return "\n".join(md)
 
 
-def wrap_html(md: str, title: str) -> str:
+CHROME = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
+PDF_CSS = """@page { size: A4; margin: 16mm; }
+body{font:10.5pt/1.5 'Segoe UI',-apple-system,sans-serif;color:#111;margin:0}
+h1{font-size:16pt;border-bottom:2px solid #1c5cab;padding-bottom:4px;margin:0 0 6pt}
+h2{font-size:12.5pt;color:#1c5cab;margin:14pt 0 4pt}
+p{margin:4pt 0} em{color:#555}
+table{border-collapse:collapse;width:100%;font-size:9pt;margin:6pt 0}
+th,td{border:1px solid #bbb;padding:2.5pt 5pt;text-align:left}
+th{background:#e8eef7} tr:nth-child(even) td{background:#f5f8fc}
+li{margin:2pt 0}"""
+
+
+def write_pdf(md: str, out_pdf: Path, title: str) -> bool:
+    """House-style A4 PDF via headless Chrome (same route as the CV toolchain)."""
+    import subprocess
+    import tempfile
+
+    import markdown as mdlib
+    body = mdlib.markdown(md, extensions=["tables"])
+    html = (f"<!DOCTYPE html><html><head><meta charset='utf-8'><title>{title}"
+            f"</title><style>{PDF_CSS}</style></head><body>{body}</body></html>")
+    tmp = Path(tempfile.gettempdir()) / (out_pdf.stem + "_print.html")
+    tmp.write_text(html, encoding="utf-8")
+    out_pdf.parent.mkdir(exist_ok=True)
+    r = subprocess.run(
+        [CHROME, "--headless=new", "--disable-gpu", "--no-pdf-header-footer",
+         f"--print-to-pdf={out_pdf.resolve()}", tmp.as_uri()],
+        capture_output=True, timeout=120)
+    return out_pdf.exists()
+
+
+def wrap_html(md: str, title: str, pdf_name: str | None = None) -> str:
+    pdf_link = (f"<a href='{pdf_name}' style='color:#3987e5;font:13px system-ui'>"
+                f"&#128196; open as PDF</a><br><br>" if pdf_name else "")
     return ("<!DOCTYPE html><html><head><meta charset='utf-8'>"
             "<meta name='viewport' content='width=device-width, initial-scale=1'>"
             "<meta name='robots' content='noindex'><title>" + title +
             "</title></head><body style='background:#0d0d0d;color:#c3c2b7;"
-            "font:13px/1.6 system-ui;padding:16px'>"
+            "font:13px/1.6 system-ui;padding:16px'>" + pdf_link +
             "<pre style='overflow-x:auto'>" + md + "</pre></body></html>")
 
 
@@ -169,6 +211,7 @@ def main(argv=None) -> int:
     p.add_argument("--series", default="f2", choices=["f2", "f3"])
     p.add_argument("--year", type=int, default=2026)
     p.add_argument("--html", type=Path)
+    p.add_argument("--pdf", type=Path)
     args = p.parse_args(argv)
 
     db = Path(f"data/{'f2_2026' if args.series == 'f2' else 'f3_2026'}.sqlite") \
@@ -196,9 +239,13 @@ def main(argv=None) -> int:
     out.write_text(md, encoding="utf-8")
     print(md[:800].encode("ascii", "replace").decode())  # console-safe preview
     print(f"\n[report] {out}")
+    if args.pdf:
+        ok = write_pdf(md, args.pdf, out.stem)
+        print(f"[report] {args.pdf} ({'ok' if ok else 'FAILED'})")
     if args.html:
         args.html.parent.mkdir(exist_ok=True)
-        args.html.write_text(wrap_html(md, out.stem), encoding="utf-8")
+        pdf_name = args.pdf.name if args.pdf else None
+        args.html.write_text(wrap_html(md, out.stem, pdf_name), encoding="utf-8")
         print(f"[report] {args.html}")
     return 0
 
