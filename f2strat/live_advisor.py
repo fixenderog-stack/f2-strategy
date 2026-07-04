@@ -198,6 +198,10 @@ def main(argv=None) -> int:
             last_deploy_lap = loop.leader_lap
             Path("site/live-silverstone.html").write_text(loop.page(),
                                                           encoding="utf-8")
+            arch = Path("logs/live_pages")
+            arch.mkdir(exist_ok=True)
+            (arch / f"lap_{loop.leader_lap:03d}.html").write_text(
+                loop.page(), encoding="utf-8")
             subprocess.Popen("vercel deploy --prod --yes", shell=True,
                              cwd="site", stdout=subprocess.DEVNULL,
                              stderr=subprocess.DEVNULL)
