@@ -45,6 +45,8 @@ def main() -> int:
         from f2strat.fp import main as run
     elif cmd == "report":
         from f2strat.reports import main as run
+    elif cmd == "live":
+        from f2strat.live_advisor import main as run
     else:
         print(f"unknown command: {cmd}")
         return 2
