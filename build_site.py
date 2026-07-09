@@ -106,6 +106,18 @@ def main() -> int:
         wk.append((f.name, f"FP long-run analysis {nm}"))
     for f in sorted(SITE.glob("plan-*.html")):
         wk.append((f.name, f"Strategy plan {f.stem.replace('plan-', '').title()}"))
+    for f in sorted(SITE.glob("*.mp4")):
+        nm = f.stem.replace("-", " ").title()
+        page = f"{f.stem}.html"
+        (SITE / page).write_text(
+            f'<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">{NOINDEX}'
+            f'<meta name="viewport" content="width=device-width, initial-scale=1">'
+            f'<title>{nm}</title><style>body{{background:#0d0d0d;margin:0;'
+            f'display:flex;align-items:center;justify-content:center;min-height:100vh}}'
+            f'video{{max-width:100%;max-height:100vh}}</style></head><body>'
+            f'<video src="{f.name}" controls autoplay playsinline></video>'
+            f'</body></html>', encoding="utf-8")
+        wk.append((page, nm))
     if wk:
         sections += ("<h2>Weekend reports</h2><div class='grid'>"
                      + "".join(f'<a class="card" href="{n}"><div class="ev">{t}'
